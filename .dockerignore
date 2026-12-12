@@ -1,0 +1,7 @@
+# Allow-list: anything added to the repository later is kept out of the image by default.
+*
+!package.json
+!README.md
+!LICENSE
+!dist
+!dist/**

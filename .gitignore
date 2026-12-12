@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Test and coverage
+coverage/
+.vitest/
+
+# Local Worker secrets copied from deploy examples
+deploy/.env
+deploy/*.env
+
+# Environment and secrets
+.env
+.env.*
+
+# Client-local artifacts (browser screenshots, session caches)
+.snz1dp/
+logs/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.log
