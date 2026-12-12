@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 已完成（离线），Phase 1 待实施。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0、Phase 1、Phase 2、Phase 3 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，Phase 4 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -152,24 +152,24 @@ try {
 
 ### 4.2 命名映射
 
-| Python / Java                              | Node 目标 API                         | 语义                                           |
-| ------------------------------------------ | ------------------------------------- | ---------------------------------------------- |
-| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)`             | 构造时校验必填配置                             |
-| `agent.session()` / `newSession()`         | `agent.createSession({ sessionId? })` | 新建隔离会话，可指定 `sessionId`               |
-| `chat(...)`                                | `chat(input, options?)`               | 返回 `AsyncIterable<StreamEvent>`              |
-| `on_stream()` / `onStream()`               | `onStream()`                          | 注册流 Hook                                    |
-| `on_tool()` / `onToolExecution()`          | `onToolExecution()`                   | 注册工具 Hook                                  |
-| `on_permission()` / `onPermission()`       | `onPermission()`                      | 注册权限 Hook                                  |
-| `on_session()` / `onLifecycle()`           | `onLifecycle()`                       | 注册会话 Hook                                  |
-| `pause()` / `cancel()`                     | 同名异步方法                          | 服务端执行控制                                 |
-| `attach()` / `resume()`                    | 同名方法，返回事件流                  | 重接原执行或检查点，不主动新建 run             |
-| `retry()` / `repeat()`                     | 同名方法，返回事件流                  | 明确创建新 run                                 |
-| `approve()` / `deny()`                     | 同名同步方法，返回 `boolean`          | 裁决本地待审批工具；未知或重复回执返回 `false` |
-| `interrupt()`                              | 同名方法                              | 仅取消本地执行与流资源                         |
-| `wait(timeout=None)`                       | `wait({ timeoutMs?, signal? })`       | 等待会话结束                                   |
-| `aclose()` / `shutdown()`                  | `close()`                             | 幂等释放资源                                   |
-| `worker.start()` / `aclose()`              | `start()` / `stop()`                  | 明确生命周期与资源所有权                       |
-| `flow_adapter=`                            | `flowAdapter`                         | 定制新执行首帧的回调，attach/resume 不经过     |
+| Python / Java                              | Node 目标 API                                                      | 语义                                           |
+| ------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------- |
+| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)`                                          | 构造时校验必填配置                             |
+| `agent.session()` / `newSession()`         | `agent.createSession({ sessionId?, sessionHooks?, streamHooks? })` | 新建隔离会话，可指定 `sessionId` 与会话级 Hook |
+| `chat(...)`                                | `chat(input, options?)`                                            | 返回 `AsyncIterable<StreamEvent>`              |
+| `on_stream()` / `onStream()`               | `onStream()`                                                       | 注册流 Hook                                    |
+| `on_tool()` / `onToolExecution()`          | `onToolExecution()`                                                | 注册工具 Hook                                  |
+| `on_permission()` / `onPermission()`       | `onPermission()`                                                   | 注册权限 Hook                                  |
+| `on_session()` / `onLifecycle()`           | `onLifecycle()`                                                    | 注册会话 Hook                                  |
+| `pause()` / `cancel()`                     | 同名异步方法                                                       | 服务端执行控制                                 |
+| `attach()` / `resume()`                    | 同名方法，返回事件流                                               | 重接原执行或检查点，不主动新建 run             |
+| `retry()` / `repeat()`                     | 同名方法，返回事件流                                               | 明确创建新 run                                 |
+| `approve()` / `deny()`                     | 同名同步方法，返回 `boolean`                                       | 裁决本地待审批工具；未知或重复回执返回 `false` |
+| `interrupt()`                              | 同名方法                                                           | 仅取消本地执行与流资源                         |
+| `wait(timeout=None)`                       | `wait({ timeoutMs?, signal? })`                                    | 等待会话结束                                   |
+| `aclose()` / `shutdown()`                  | `close()`                                                          | 幂等释放资源                                   |
+| `worker.start()` / `aclose()`              | `start()` / `stop()`                                               | 明确生命周期与资源所有权                       |
+| `flow_adapter=`                            | `flowAdapter`                                                      | 定制新执行首帧的回调，attach/resume 不经过     |
 
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
@@ -181,6 +181,57 @@ try {
 - 异常层级为 `TaiyiFlowError` 下的 `ConfigurationError`、`TransportError`（含 `AuthenticationError`、`ApiError`、`LicenseError` 及其子类、`StreamClosedError`）、`ProtocolError`、`SessionClosedError`、`SessionConflictError`、`ToolExecutionError`（含 `ApprovalTimeoutError`）、`RecoveryError`（含 `OutboxError`、`ReportConflictError`）。
 - `ApiError` 保留 HTTP 状态码及结构化 `detail`/`code`；异常字符串默认不包含 Authorization、凭证头或敏感环境变量。
 - 用户取消通过 `AbortSignal` 表达，不转换为 SDK 异常；SDK 内部的超时与协议关闭使用专用异常类，二者不得混淆。
+
+### 4.4 Phase 1 冻结的契约
+
+以下语义已随 Phase 1 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。
+
+- **模型映射**：属性名取线上字段名的 `camelCase`（`session_id` → `sessionId`）。仅三处保留参考 SDK 的短名作为别名：`input_files` → `files`、`reasoning_enabled` → `reasoning`、`model_key` → `model`。
+- **出站严格、入站宽松**：出站模型（`ChatRequest`、`ToolResult`、`ToolSuspendPayload` 等）出现未知属性即抛 `ConfigurationError`（`… has unknown field(s): x`），校验失败抛 `ConfigurationError`（`Invalid <模型>: <字段>: <原因>`，`cause` 为 ZodError）。入站模型（`StreamEvent`、`ToolCall`、`ResumableCheckpoint` 等）把未知线上字段原样保存在只读 `extra` 中，`toWire` 时合并回线上对象；结构不合法抛 `ProtocolError`。
+- **入站模型由 `fromWire` 构造**：入站模型的类型是 `fromWire` 的返回类型（必含 `extra`），调用方不要手写对象字面量。
+- **异常**：所有公共异常继承 `TaiyiFlowError`，`name` 取实际类名，消息在构造时脱敏。`ApiError` 保留 `status`、`detail`、`method`、`path`，`detailCode` 取字符串 detail 或对象 detail 的 `code`/`detail`，`errorCode` 取响应头 `x-taiyiflow-error-code`。
+- **脱敏**：除 Python 已覆盖的 `__TOKEN__`、Authorization（Bearer/Basic）、`api_key`/`access_token`/`persistent_token`/`result_token` 和 URL userinfo 外，Node 额外脱敏 `X-Taiyi-Principal-Credential` 的值（AGENTS.md 要求凭证头不得出现在日志与异常中）。
+- **关闭码**：`CloseCode` 在 Python 的基础上增加 `SESSION_CONCURRENCY_EXCEEDED = 4029`（Phase 0 核查确认）；1012 视为可恢复的服务重启，不计入错误关闭码。
+- **时长与 Hook**：配置中的时长一律用毫秒并以 `Ms` 结尾（`timeoutMs`、`recoveryMinBackoffMs`）。四类 Hook 的回调既可同步也可异步返回（`MaybePromise<T>`），按注册顺序依次等待执行，Agent 级 Hook 先于会话级 Hook。流 Hook 与会话 Hook 是观察者，其异常被捕获并经 logger 记录，不影响事件流；工具 Hook 与权限 Hook 的异常使该次工具调用失败并照常回报。
+- **权限判定**：`PermissionPolicy` 为 `auto` / `confirm` / `readonly`。`confirm` 对写操作给出 `ask`，对只读工具给出 `allow`；`readonly` 采用只读白名单，名单外一律 `deny`。权限 Hook 的 `onPermission` 可直接返回 `PermissionDecision`，或返回带 `reason` 的 `PermissionResult`（替代 Python 的 `PermissionHook.evaluate`）。
+- **取消**：用户取消只通过 `AbortSignal` 传入，SDK 不把它包装成异常，也不吞成普通失败结果。
+- **Agent 配置**：`resolveAgentOptions` 在构造时校验 `baseUrl`（非空且为 http/https 绝对地址）、`flowId`、`clientType`、队列与并发上限、恢复次数与退避区间、各项超时；`flowId` 可省略，由后续阶段在执行时解析服务端默认 Flow。当前 `AgentOptions` 只含 Phase 1–3 所需字段，workspace、shell、Outbox、SKILL、浏览器、logger 与身份相关选项随各自阶段补充。
+
+Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCancel`、`ScheduleCancel`、`ReleasePush`、`ResumeRequest`）在 Python 中为手工解析的数据类，放到 Phase 7/8 随协同连接实现；`FlowMetadata` 放到 Phase 6 随 REST 能力全集实现。
+
+### 4.5 Phase 2 冻结的传输语义
+
+以下语义已随 Phase 2 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。传输类从包根导出，调用方一般通过 `TaiyiAgent` 间接使用（Phase 3）。
+
+- **REST 超时**：`RestClient` 的 `timeoutMs`（默认 30000，必须为正数）可被单次请求的 `RequestOptions.timeoutMs` 覆盖，覆盖连接、响应头和响应体读取全过程。Python 另有独立的连接超时，Node 不单独提供（刻意偏差）。
+- **流式请求的握手超时**：`rest.stream()` 的超时只覆盖到响应头返回，响应体由调用方持有和释放，避免长连接被握手超时中断；流空闲看门狗由 Phase 3 实现。
+- **取消与超时的区分**：调用方的 `AbortSignal` 触发时，异常保持运行时的 `AbortError`，不包装成 SDK 异常；SDK 自身超时抛 `RequestTimeoutError`；连接失败等其他传输故障抛 `TransportError`（`REST request failed: <方法> <路径>`）；握手建立失败抛 `StreamConnectionError`。
+- **登录页防御**：网关返回 301/302/303/307/308 且 `Location` 的路径包含登录路径（默认 `/login`，可用 `loginPathPatterns` 覆盖）时，或 JSON 请求得到 2xx 但响应体不是 JSON 对象/数组（如登录页 HTML）时，视为凭证失效，抛 `ApiError(401)`，`detail` 为固定的中文说明。空响应体、原始字节下载（`getBytes`、`requestRaw`）的 2xx 响应体不参与登录页判断，后者只检查重定向。
+- **401 换牌重试**：出现上述登录页特征或状态码 401 时，先调用一次 `onUnauthorized`（如有）刷新凭证，再重试一次；重试后仍失败则抛 `ApiError(401)`。匿名请求不触发换牌。
+- **错误映射**：非 2xx 响应抛 `ApiError`，保留 `status`、`method`、`path`、`detail`（JSON 响应取 `detail` 字段，否则取整个解析结果；非 JSON 取正文前 4096 字符）和响应头中的错误码。错误响应体最多读取 64 KiB。
+- **URL 与查询参数**：路径段用 `pathSegment` 编码（等价 Python `quote(safe="")`）；`appendQuery` 对键排序，忽略 `undefined`/`null`，数组展开为同名多值，布尔值编码为 `true`/`false`（Python 发送 `True`/`False`，后端两者都接受，刻意偏差）。
+- **上传与下载**：`postMultipart` 以流式请求体发送 multipart，边界为 `taiyiflow-sdk-<随机标识>`；字段名与文件名中的引号、反斜杠和换行被替换为下划线，字段值原样发送（与 Python 一致）。`getBytes` 返回原始字节。
+- **关闭**：`RestClient.close()` 幂等；关闭后的客户端拒绝新请求，抛 `TransportError`。
+- **对话 WebSocket**：地址为 `<base>/api/v1/run/<编码后的 flowId>/websocket`，凭证放在请求头，不放在 URL。令牌在每次连接时读取；显式传入的 `Authorization` 头优先。连接建立后立即发送首帧（满足 10 秒限制），首帧内容为 `ChatRequest` 的线上字段。二进制帧被忽略；无法解析的文本帧抛 `ProtocolError`；正常关闭（1000）结束事件流，其他关闭码抛 `StreamClosedError`（带关闭码），连接被断开按 1006 处理。调用方取消会关闭连接并结束事件流。该通道只接收事件，不提供工具结果回传。
+- **SSE**：以 `POST /api/v1/run/<flowId>/stream` 发起，`Accept: text/event-stream`；会话标识从响应头 `X-TaiyiFlow-Session-id` 读取。帧解析兼容 LF、CRLF、CR 三种换行，忽略注释行，`data:` 多行以 `\n` 拼接，流结束时未以空行结尾的最后一帧照常派发。显式写了 `event:` 的事件按给定类型派发；未写 `event:` 时数据本身必须是事件对象。响应以 BOM 开头视为协议错误，无效 UTF-8 字节被替换而不是中断流。调用方取消会释放连接并结束事件流。
+- **AUTO 协议**：`StreamProtocolResolver` 在显式配置时直接使用；为 AUTO 时读取一次 `/api/v1/config` 的 `stream_protocol` 并缓存，`refresh()` 重新读取。取值未知或读取失败时回退到 WebSocket，并通过 logger 记录警告。logger 可注入，默认不输出。
+
+### 4.6 Phase 3 冻结的会话语义
+
+以下语义已随 Phase 3 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`TaiyiAgent`、`AgentSession`、`SessionStream`、`StreamIdleWatchdog` 从包根导出。
+
+- **启动时机**：`session.chat(message | ChatRequest, { tweaks?, files?, requestType?, signal? })` 立即启动本次执行并返回单一事件流 `SessionStream`，不等到首次迭代才连接。传入 `ChatRequest` 时不能再带字段覆盖项，否则抛 `ConfigurationError`；新执行固定 `executionMode = "start"`，不伪造 `message_id`。
+- **请求定制顺序**：写入会话标识 → 应用 `requestDefaults`（请求里的显式值优先）→ `flowAdapter`（可修改或替换请求，返回的请求重新固定 `sessionId`；返回非对象抛 `ConfigurationError`）→ 规范化关联会话 → 写入客户端身份。
+- **有界缓冲与背压**：每个流有容量为 `eventQueueSize`（默认 256）的独立队列。队列满时，真实事件让生产者等待，心跳被丢弃并计入 `droppedHeartbeats`。`for await` 提前退出不中断执行；需要停止时调用 `stream.close()` 或 `session.interrupt()`。
+- **取消**：`AbortSignal` 触发等同于本地 `interrupt()`：事件流正常结束、不抛异常，会话进入 `interrupted`；连接建立期间被取消同样直接结束。中断只释放本地资源，不通知服务端，也不销毁 `paused`/`suspended` 的冻结执行。
+- **终态映射**：服务端关闭事件 → `done`（出现过挂起检查点或 agent_loop_waiting 时为 `suspended`）；需要用户恢复的暂停检查点 → `paused`；流结束但没有关闭事件 → `disconnected`；关闭码 1012（服务重启）→ `disconnected`。错误事件与传输异常使本次执行以异常结束（`ProtocolError`、`StreamIdleTimeoutError` 等），授权到期或未生效映射为 `LicenseExpiredError`。
+- **Hook**：Agent 级先于会话级，按注册顺序依次等待；文本事件先 `onEvent` 后 `onChunk`。流 Hook 与会话 Hook 的异常被捕获并经 logger 记录，不影响事件流。`agent.onStream()`、`agent.onLifecycle()` 返回自身，可链式调用。
+- **等待**：`wait({ timeoutMs?, signal? })` 在本次执行结束时返回 `true`，超时返回 `false`；`signal` 中止时抛运行时的 `AbortError`，执行本身不受影响。
+- **空闲看门狗**：等待下一个事件的间隔超过 `streamIdleTimeoutMs`（默认 1200000，0 表示关闭）时，本次执行以 `StreamIdleTimeoutError` 结束并释放连接。
+- **流协议编排**：`flowId` 省略时从 `/api/v1/config` 解析服务端默认 Flow 并缓存。AUTO 协议下仅当 WebSocket 连接失败（`StreamConnectionError`）才回退到 SSE，连接建立后的其他故障直接失败，不会重复启动执行。SSE 响应头里的会话标识会替换客户端生成的会话标识。
+- **并发上限**：`maxSessionConcurrency` 显式配置优先，`0` 表示禁止执行；未配置时取平台配置的 `client_max_session_concurrency`（缺省 3，负数表示不限）。平台配置尚未加载时先放行再异步复核，超限时本次执行以 `SessionConflictError` 失败；配置读取失败按不限处理，30 秒内不重试。同一时刻有其他会话在执行时记录一条警告。
+- **资源与身份**：`session.close()` 与 `agent.close()` 幂等；Agent 关闭时中断全部会话并关闭 REST 客户端，之后拒绝新建会话。会话数受 `maxSessions`（默认 100）限制，重复的 `sessionId` 抛 `SessionConflictError`。`clientId` 缺省为每个 Agent 一个随机 UUID，`deviceId` 缺省与之相同。
+- **新增配置**：`AgentOptions` 增加 `logger`（默认不输出）与 `onUnauthorized`（凭证失效时刷新后重试一次）。
 
 ## 5. 协议与行为对齐清单
 
@@ -247,18 +298,18 @@ try {
 
 以下为 2026-12-12 对照后端 `8006605956` 的核查结论，与 Python 清单不一致之处已同步更正到 5.1 与 5.5。
 
-| 项                   | 核查结论                                                                                                                                                             | 处理                                                                   |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| 对话路由路径参数     | WS、SSE、非流式与 metadata 路由的路径参数均为 `flow_id_or_name`，接受 Flow ID 或名称                                                                                 | 已更正 5.1；SDK 按路径段编码后原样传递，不解析名称                     |
-| 对话 WS 握手鉴权     | 只读取请求头，后端没有 `__TOKEN__` query 的消费方                                                                                                                    | 已更正 5.1                                                             |
-| 首帧 `client_type`   | 仅接受 `web`、`device`、`cli`、`desktop`，其他取值被拒绝                                                                                                             | Phase 2 对照 Python 实际取值后定稿                                     |
-| 对话 WS 关闭码       | `4000`、`4001`、`4002`、`4003`、`4004`、`4009`、`4029`（session_concurrency_exceeded）与 `1012`；Python `CloseCode` 缺 `4029`                                        | Node 关闭码模型补齐 `4029`                                             |
-| 流式事件名           | 未定位到集中的事件名常量；`tool_type` 枚举含 `client_tool`、`mcp_tool`、`built_in`                                                                                   | 以契约 fixtures 为准，Phase 2 实现解析器前逐项定位后端发送点           |
-| 协同 WS 握手与封套   | 见 5.5                                                                                                                                                               | 已补充到 5.5                                                           |
-| 协同接入凭证         | `X-Taiyi-Principal-Credential`（网关透传）或直连 `Authorization: Bearer tyac-…`；可用于白名单前缀内的 REST，`/run/tool-calls/` 一律拒绝                              | Phase 8 按 REST 白名单设计；工具回填不得使用接入凭证                   |
-| 协同 REST            | 没有单条调度运行记录的查询路由；主体路由为列表、`/todos`、`/notices`、`/{id}/notification-policy`（GET、PUT）、`/{id}/credential`（GET、POST）与 `/credential/reset` | 与 Python 一致                                                         |
-| 通知列表             | `/client/notifications/recent` 使用 `limit`（1–100，默认 100）、`offset` 与 `tab`，无游标分页                                                                        | Phase 6 按 `limit`/`offset` 实现                                       |
-| persistentToken 换牌 | `/xeai/sso/salt` 与 `/xeai/sso` 由慧码至一统一身份认证服务提供，不在 TaiyiFlow 后端仓库内，后端代码无法核查                                                          | Phase 8 按 Python 的 salt → 签名 → `access_token` 流程实现，联调时验证 |
+| 项                   | 核查结论                                                                                                                                                             | 处理                                                                                                      |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 对话路由路径参数     | WS、SSE、非流式与 metadata 路由的路径参数均为 `flow_id_or_name`，接受 Flow ID 或名称                                                                                 | 已更正 5.1；SDK 按路径段编码后原样传递，不解析名称                                                        |
+| 对话 WS 握手鉴权     | 只读取请求头，后端没有 `__TOKEN__` query 的消费方                                                                                                                    | 已更正 5.1                                                                                                |
+| 首帧 `client_type`   | 仅接受 `web`、`device`、`cli`、`desktop`，其他取值被拒绝                                                                                                             | 已定稿：`ClientType` 仅取这四个值（Phase 1 的 `ChatRequest` 已按此校验）                                  |
+| 对话 WS 关闭码       | `4000`、`4001`、`4002`、`4003`、`4004`、`4009`、`4029`（session_concurrency_exceeded）与 `1012`；Python `CloseCode` 缺 `4029`                                        | Node 关闭码模型补齐 `4029`                                                                                |
+| 流式事件名           | 未定位到集中的事件名常量；`tool_type` 枚举含 `client_tool`、`mcp_tool`、`built_in`                                                                                   | 以契约 fixtures 为准，由 `EventType` 的 11 类事件定稿；WS 与 SSE 解析器统一经 `StreamEvent.fromWire` 校验 |
+| 协同 WS 握手与封套   | 见 5.5                                                                                                                                                               | 已补充到 5.5                                                                                              |
+| 协同接入凭证         | `X-Taiyi-Principal-Credential`（网关透传）或直连 `Authorization: Bearer tyac-…`；可用于白名单前缀内的 REST，`/run/tool-calls/` 一律拒绝                              | Phase 8 按 REST 白名单设计；工具回填不得使用接入凭证                                                      |
+| 协同 REST            | 没有单条调度运行记录的查询路由；主体路由为列表、`/todos`、`/notices`、`/{id}/notification-policy`（GET、PUT）、`/{id}/credential`（GET、POST）与 `/credential/reset` | 与 Python 一致                                                                                            |
+| 通知列表             | `/client/notifications/recent` 使用 `limit`（1–100，默认 100）、`offset` 与 `tab`，无游标分页                                                                        | Phase 6 按 `limit`/`offset` 实现                                                                          |
+| persistentToken 换牌 | `/xeai/sso/salt` 与 `/xeai/sso` 由慧码至一统一身份认证服务提供，不在 TaiyiFlow 后端仓库内，后端代码无法核查                                                          | Phase 8 按 Python 的 salt → 签名 → `access_token` 流程实现，联调时验证                                    |
 
 ## 6. 分阶段实施
 
@@ -275,26 +326,52 @@ try {
 
 ### Phase 1 — 模型、异常、配置与 Hook 契约
 
-- 状态：待实施；依赖 Phase 0。
-- 实现协议模型、线上字段映射、事件便捷属性、异常层级与脱敏、Agent 配置校验和四类 Hook。
-- 以 Python 与 Java 的 `ChatRequest`、`StreamEvent`、`ToolCall`、`ToolResult`、事件常量、关闭码、Builder 对照测试为样本。
-- 冻结 `chat()` 异步迭代语义、Hook 的同步与异步约束、`AbortSignal` 取消语义及会话关闭行为。
-- 退出条件：契约 fixtures 往返序列化一致；未知入站字段兼容；敏感数据不会出现在模型或异常的默认字符串中。
+- 状态：已完成（离线）；依赖 Phase 0。
+- 已实现（`src/models`、`src/errors.ts`、`src/hooks.ts`、`src/agent.ts` 的配置部分，均从包根导出）：
+  - `ChatRequest`（出站严格，含 `REQUEST_OPTION_FIELDS`、`copyRequestOptions`）、`StreamEvent`、`ToolCall`、`ToolResult`、`ToolSuspendAck`、`SuspendedToolResultItem`、`ApprovalTally`、`WaitingToolCall`、`ToolDecisionResult`、`AgentLoopControlResult`、`ResumableCheckpoint`、`RunContext`。
+  - 常量：`EventType`（11 类）、`CloseCode`、`StreamProtocol`、`RecoveryPolicy`、`SessionState`、`ClientType`、`RequestType`、`ExecutionMode`。
+  - `ServiceConfig`（`/api/v1/config` 读取）、`ImageGeneration`、`resolveRequestDefaults` / `applyRequestDefaults`。
+  - 异常层级与 `redact` 脱敏；四类 Hook 接口与 `decidePermission`；`AgentOptions` 与 `resolveAgentOptions`。
+- 已冻结的语义登记在 4.4。
+- 测试：`tests/contract`（`protocol-models`、`request-defaults`、`service-config`）以契约 fixtures 做往返与字段映射校验；`tests/unit`（`run-context`、`hooks`、`errors`、`agent-options`）移植 Python 的 `test_run_context`、`test_hooks`、`test_errors`、`test_agent` 对应场景。`npm run check` 全部通过，语句覆盖率 96.4%。
+- 退出条件：契约 fixtures 往返序列化一致；未知入站字段兼容；敏感数据不会出现在模型或异常的默认字符串中。——均已满足。
+- 遗留：`chat()` 的异步迭代、Hook 异常隔离与 `AbortSignal` 取消目前只冻结了契约（4.4），其运行时行为在 Phase 3 实现并由测试覆盖；`ServiceConfig` 对真实 `/api/v1/config` 的解析待联调。
 
 ### Phase 2 — REST、WS、SSE 与协议解析
 
-- 状态：待实施；依赖 Phase 1。
-- 实现 REST 基础客户端、动态 token、401 换牌重试、登录页防御、错误映射、上传下载、对话 WS、SSE、AUTO 协议解析及有界超时。
-- 覆盖分片 WS 文本、错误 JSON、SSE 多行 data、连接失败回退、取消时连接关闭、base URL 与路径编码、令牌脱敏。
-- 退出条件：传输单测无真实网络依赖；所有连接可取消且资源释放；WS 不提供工具结果回传旁路。
+- 状态：已完成（离线）；真实平台验收项待联调（见下）。依赖 Phase 1。
+- 已实现（`src/transport`、`src/logger.ts`，均从包根导出）：
+  - `RestClient`：动态 token、凭证头、401 换牌重试、登录页防御、错误映射、JSON/表单/流式 multipart 请求、原始字节下载、有界超时与取消。
+  - `WebSocketStreamClient`：对话 WS、首帧发送、事件解析、关闭码映射、取消与连接释放。
+  - `SseStreamClient` 与 `SseFrameParser`：SSE 请求与严格的帧解析。
+  - `StreamProtocolResolver`：AUTO 协议读取、缓存与回退。
+  - `ExecutionController`：pause、cancel 与可恢复检查点列表的请求封装（会话语义在 Phase 5 实现）。
+  - 新增异常 `StreamConnectionError`、`RequestTimeoutError`；新增可注入的 `Logger` 与 `NOOP_LOGGER`。
+- 已冻结的语义登记在 4.5。
+- 测试：`tests/transport`（`rest`、`websocket`、`sse`）只连接本机回环地址上的临时假服务，不访问真实网络。移植 Python `test_transport.py` 与 `test_protocol_robustness.py` 的对应场景：分片 WS 文本、二进制帧、异常关闭码、握手失败、取消时连接关闭、base URL 与路径编码、SSE 的三种换行/注释/多行 data/流末尾帧/超大帧/BOM/无效 UTF-8、登录页与重定向、换牌重试、错误 detail、超时与调用方取消、multipart、令牌不出现在 URL。`npm run check` 全部通过，语句覆盖率 92.4%。
+- 退出条件：传输单测无真实网络依赖；所有连接可取消且资源释放；WS 不提供工具结果回传旁路。——离线部分均已满足。
+- 遗留与范围取舍：
+  - WS 连接失败后回退到 SSE 的编排属于 `TaiyiAgent`（Phase 3）；本阶段只实现协议取值未知或读取失败时回退到 WebSocket。
+  - Python `FlowRunClient` 中的非流式对话、Flow metadata 以及各能力客户端（文件、SKILL 等）放到 Phase 6。
+  - 待联调（对应 8.3 的 #1、#9）：真实 `/api/v1/config` 的 `stream_protocol`、真实网关的登录页与重定向特征、WS 握手鉴权、SSE 响应头中的会话标识。
 
 ### Phase 3 — TaiyiAgent、多会话与最小可用版本
 
-- 状态：待实施；依赖 Phase 2。
-- 实现 `TaiyiAgent`、`AgentSession`、会话管理器、RunContext、状态机、事件缓冲、Hook 分发、等待与幂等关闭。
-- 完成 `minimal` 与 `multi-session` 示例，验证多会话并行、会话隔离、独立取消、慢消费者与 agent 关闭。
-- 形成 **M1：核心对话可用**，只声明此里程碑已覆盖的能力。
-- 退出条件：核心单测通过；最小示例只依赖三个环境变量；真实平台最小对话由使用方联调确认后才标记完成。
+- 状态：已完成（离线）；**M1：核心对话可用**已具备离线闭环，真实平台验收项待联调（见下）。依赖 Phase 2。
+- 已实现（`src/agent.ts`、`src/session.ts`、`src/watchdog.ts`，均从包根导出）：
+  - `TaiyiAgent`：配置与资源所有权、`createSession`、`onStream`/`onLifecycle`、默认 Flow 解析、平台配置缓存、并发上限、WS→SSE 回退编排、幂等 `close()`。
+  - `AgentSession` 与 `SessionManager`：状态机、`chat()`、`wait()`、`interrupt()`、`close()`、会话注册与标识重绑定。
+  - `SessionStream` 与 `SessionEventQueue`：单一异步事件流、有界队列与背压。
+  - `StreamIdleWatchdog` 与 `withIdleWatchdog`：流空闲超时。
+- 已冻结的语义登记在 4.6。
+- 示例：`examples/minimal.ts` 与 `examples/multi-session.ts` 只读取 `TAIYIFLOW_BASE_URL`、`TAIYIFLOW_API_KEY`、`TAIYIFLOW_FLOW_ID`，构建后用 `node examples/<名称>.ts` 运行（Node.js 22 需加 `--experimental-strip-types`）。
+- 测试：`tests/unit/session.test.ts` 移植 Python `test_session.py` 与 `test_session_concurrency.py` 的会话场景（事件顺序与 Hook、请求定制、会话隔离、背压、流错误、缺少关闭事件、暂停与挂起检查点、授权错误、中断与关闭、AUTO 协议回退、SSE 会话标识、并发上限与占用告警），并补充 Node 特有场景：`AbortSignal` 取消、`wait` 的调用方取消、空闲看门狗、Hook 异常隔离、Agent 关闭、经本机回环地址真实 WebSocket 连接的端到端对话。`npm run check` 全部通过，语句覆盖率 93.3%。
+- 退出条件：核心单测通过；最小示例只依赖三个环境变量；真实平台最小对话由使用方联调确认后才标记完成。——离线部分均已满足，联调部分见下。
+- 遗留与范围取舍：
+  - 本阶段不向平台声明客户端工具；工具事件只更新 RunContext，工具调度、审批与结果回报在 Phase 4 实现。
+  - `pause`/`cancel`/`attach`/`resume`/`retry`/`repeat` 与自动恢复在 Phase 5 实现；在此之前，断开的执行在 AUTO 恢复策略下同样停在 `disconnected` 并记录警告，不会自动重跑。Python `test_session.py` 中依赖这些能力的用例随 Phase 5 移植。
+  - 客户端身份为进程内随机标识，持久化身份与凭证存储在 Phase 8 实现。
+  - 待联调（对应 8.3 的 #1、#2）：真实平台最小对话、多会话并行与单会话取消、平台配置的默认 Flow 与并发上限。
 
 ### Phase 4 — 工具调度、审批与内置插件
 
@@ -473,8 +550,11 @@ try {
 
 ## 11. 变更记录
 
-| 日期       | 内容                                                                                                                   |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                 |
-| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                             |
-| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认 |
+| 日期       | 内容                                                                                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                          |
+| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                      |
+| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数 |
+| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                           |
+| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                       |
+| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                          |
