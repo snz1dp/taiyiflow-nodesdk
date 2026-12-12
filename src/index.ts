@@ -152,6 +152,7 @@ export {
 } from "./plugins/workspace.js";
 
 export { registerBuiltinPlugins, type BuiltinPluginsInit } from "./plugins/builtin.js";
+export { ScheduleRoute, ScheduleTools } from "./plugins/schedule.js";
 export { FilePlugin, type FilePluginOptions, type FilePluginCallOptions } from "./plugins/files.js";
 export { SearchPlugin, FILE_SEARCH_SKIP_DIRS, type SearchPluginOptions } from "./plugins/search.js";
 export { ShellPlugin, type ShellPluginInit, type DeclaredOperation } from "./plugins/shell.js";
@@ -430,3 +431,74 @@ export {
   type StdioMcpProcessFactory,
   type StdioMcpServerConfigInit,
 } from "./mcp/stdio.js";
+
+export {
+  COLLABORATION_CLIENT_TYPES,
+  ROLE_COLLABORATION_WORKER,
+  ROLE_PRIMARY_CLI,
+  WORKER_CAPABILITIES,
+  CollaborationPlugin,
+  connectionErrorSummary,
+  type CollaborationClientType,
+  type CollaborationInit,
+  type CollaborationRole,
+  type ConnectionErrorHandler,
+  type ConnectionLostHandler,
+  type KickedHandler,
+  type Payload,
+  type PayloadHandler,
+  type ReleaseHandler,
+  type RestPoster,
+  type ResumeRequestHandler,
+  type ScheduleCancelHandler,
+  type TaskDispatchHandler,
+  type TaskHandler,
+} from "./collaboration/client.js";
+
+export {
+  ReleasePush,
+  ResumeRequest,
+  ScheduleCancel,
+  TaskCancel,
+  TaskDispatch,
+} from "./collaboration/models.js";
+
+export { SchedulePlugin, type ScheduledTask } from "./collaboration/schedule.js";
+
+export {
+  PlatformTaskReporter,
+  TaskDetachedError,
+  TaskExecutionState,
+  TaskExecutor,
+  TaskTimeoutError,
+  TaskCancelledError,
+  type CancelledStatusSender,
+  type ProgressReporter,
+  type ScheduleStatusReport,
+  type ScheduleStatusSender,
+  type TaskControl,
+  type TaskExecution,
+  type TaskReporter,
+  type TaskReservation,
+  type TaskRunResult,
+  type WorkerTaskHandler,
+} from "./worker/tasks.js";
+
+export {
+  SCHEDULE_DEFAULT_TIMEOUT_SECONDS,
+  SCHEDULE_RECOVERY_DELAYS_MS,
+  ScheduleTaskHandler,
+  TextSegments,
+  checkScheduleRunRecord,
+  pickScheduleCheckpoint,
+  scheduleBudgetSeconds,
+  scheduleRecordsList,
+  scheduleRecoveryDelayMs,
+  scheduleRunRetryDelayMs,
+  scheduleSummary,
+  stripThink,
+  type RunRecordState,
+  type ScheduleAgent,
+  type ScheduleControlRegistrar,
+  type ScheduleTaskHandlerInit,
+} from "./worker/schedule-tasks.js";

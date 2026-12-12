@@ -516,6 +516,11 @@ export class TaiyiAgent {
     return response as Record<string, unknown>;
   }
 
+  /** Internal: names a platform session; failures propagate to the caller. */
+  async renameSession(sessionId: string, sessionName: string): Promise<void> {
+    await this.sessionApi.rename(await this.resolveFlowId(), sessionId, sessionName);
+  }
+
   /** Internal: a session id assigned by the platform, used when a restart loses the old session. */
   newSessionId(): Promise<string> {
     return this.sessionApi.createSessionId();

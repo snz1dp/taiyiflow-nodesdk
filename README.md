@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：Phase 0–Phase 6 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
+**当前状态：Phase 0–Phase 7 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
 
 ## 已实现（Phase 1）
 
@@ -227,10 +227,52 @@ try {
 - MCP：`StreamableHttpMcpClient` 连接 HTTP 服务，`StdioMcpManager` 启动本地 stdio 服务。stdio 默认拒绝所有命令和环境变量，需通过 `StdioMcpPolicy` 的 `allowedCommands` 与 `allowedEnvironment` 显式放行，工作目录限定在 workspace 内。执行被取消时，MCP 调用随之取消，SDK 不会重发 `tools/call`。
 - 以上能力的真实平台行为尚未联调。
 
+## 已实现（Phase 7）：协同连接与定时任务
+
+```ts
+import {
+  RestClient,
+  ScheduleTools,
+  TaiyiAgent,
+  TaskExecutor,
+  PlatformTaskReporter,
+  ScheduleTaskHandler,
+} from "taiyiflow-sdk";
+
+const agent = new TaiyiAgent({
+  baseUrl: process.env.TAIYIFLOW_BASE_URL!,
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+  flowId: process.env.TAIYIFLOW_FLOW_ID!,
+});
+
+// 定时任务工具：模型可以列出、创建、更新、删除、开关定时任务并查询运行记录。
+const rest = new RestClient(process.env.TAIYIFLOW_BASE_URL!, {
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+});
+ScheduleTools.register(agent.plugins, rest);
+
+// 执行平台派发的定时任务：先回报 running，再按 agent/ask/plan/command 路由执行。
+const handler = new ScheduleTaskHandler(() => agent);
+const reporter = new PlatformTaskReporter(rest);
+const executor = new TaskExecutor(handler, reporter);
+
+const dispatch = /* 来自协同连接 task 事件的派发 */;
+const outcome = await executor.run(dispatch);
+// outcome.status 为 success、failed、timeout、cancelled 或 report_unknown。
+```
+
+使用要点：
+
+- 协同连接默认关闭：只有显式创建 `CollaborationPlugin` 并调用 `start()` 才会连接，`TaiyiAgent` 自身不建立协同连接。连接提供心跳、入站静默检测和有界退避重连。
+- `ScheduleTools` 注册 `schedule_list`、`schedule_create`、`schedule_update`、`schedule_delete`、`schedule_toggle` 与 `schedule_runs`，与其他工具经过同一条权限、Hook 与回报链。
+- `TaskExecutor` 只有在平台确认 `running` 之后才执行任务。终态回报失败时任务进入 `report_unknown`，之后调用 `flushUnknownReports()` 只补传结果，不会重新执行任务。
+- `ScheduleTaskHandler` 的 command 模式把提示词交给 `shell_exec`，因此命令白名单与危险命令守卫同样生效。对话中途断连时，处理器在 `timeout_seconds` 预算内从网络检查点续跑，不重新发送提示词，也不取消服务端执行。
+- 以上能力的真实平台行为尚未联调。
+
 ## 目标特性
 
 - 可选 Chromium 浏览器工具。
-- 可选协同连接、DigitalWorker、身份 SPI、平台审批、加密凭证与受控子任务。
+- DigitalWorker、身份 SPI、平台审批、加密凭证与受控子任务。
 
 不要把真实密钥写入源码、示例、配置仓库或日志。
 
@@ -261,7 +303,7 @@ node examples/minimal.ts        # Node.js 22 需加 --experimental-strip-types
 - 工具结果只通过 `POST /api/v1/agents/client/call/result` 回报。
 - `attach`/`resume` 不创建新 run；`retry`/`repeat` 才明确创建。
 - 状态未知或副作用不确定时禁止自动重跑；Outbox 只补传结果，不重新执行工具。
-- 协同 WS 默认关闭；同一 workerId 只运行一个 Worker 实例。
+- 协同 WS 默认关闭，仅显式 `start()` 后建立；同一 workerId 只运行一个 Worker 实例。
 - API Key、JWT、persistentToken、Authorization 与敏感环境变量不写入普通 state、workspace 或日志。
 
 ## License

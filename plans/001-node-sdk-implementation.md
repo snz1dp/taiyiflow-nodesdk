@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 6 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地，Phase 7 待实施。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 7 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地；可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器已落地，Phase 8 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -180,6 +180,12 @@ try {
 | `mcp.register_tools(client, name, plugins)`            | `registerTools(client, serverName, pluginManager)`，也可用 `client.registerTools(...)` | 注册为 `c_{serverName}_{工具名}`，走同一条工具链       |
 | `StdioMcpManager.instance(config)`                     | 同名方法                                                                               | 按配置复用 stdio MCP 实例                              |
 
+| `CollaborationPlugin(...)` | `new CollaborationPlugin(baseUrl, init)`，`start()` / `close()` | 显式启动的可选协同连接，见 4.10 |
+| `collaboration.schedule.SchedulePlugin` | `new SchedulePlugin(collaboration, { logger? })`，`schedule`、`scheduleOnce`、`cancel` | 按协同链路的时钟运行回调并各自回报结果 |
+| `ScheduleTools` | `new ScheduleTools(rest, route?)` 或 `ScheduleTools.register(plugins, rest, route?)` | 六个定时任务内置工具，见 4.10 |
+| `AgentSessionTaskHandler` | `new ScheduleTaskHandler(agentFor, { onControl?, recoveryDelaysMs?, logger? })` | 执行定时任务派发：agent/ask/plan/command 四种模式，见 4.10 |
+| `TaskExecutor` / `PlatformTaskReporter` | 同名类：`new TaskExecutor(handler, reporter, { registryCapacity?, logger? })`、`new PlatformTaskReporter(rest)` | 先回报 running 再执行；终态回报失败进入 `REPORT_UNKNOWN` |
+
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
 ### 4.3 模型与异常
@@ -304,6 +310,19 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 
 本节按 Python SDK 已落地的行为登记，Phase 0 须对后端 `8006605956` 逐条复核并把差异登记到本节。
 
+### 4.10 Phase 7 冻结的协同与 Schedule 语义
+
+以下语义已随 Phase 7 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`CollaborationPlugin`、`SchedulePlugin`、`ScheduleRoute`、`ScheduleTools`、`TaskExecutor`、`PlatformTaskReporter`、`ScheduleTaskHandler` 及其常量与类型均从包根导出。线上封套与端点沿用 5.5 的协议核查结论。
+
+- **协同连接是可选项**：`new CollaborationPlugin(baseUrl, init)` 只保存配置，`await start()` 才连接；默认构造的 `TaiyiAgent` 不建立协同 WS。握手不带 register 首帧，收到 `connection.ready` 后连接才可用；握手失败以 `connection.error` 封套返回。心跳间隔 30 秒，入站静默 90 秒视为断连，重连基础延迟 5 秒、上限 60 秒，连接超时 10 秒，派发版本去重表最多保留 4096 项，均可在 `CollaborationInit` 中以毫秒为单位覆盖。`device-type` 取 `node`。
+- **事件与处理器**：任务、任务取消、定时任务取消、任务快照、release push、通知、恢复请求、检查点状态与踢出都有各自的订阅方法。任务处理器签名为 `(task, signal)`：`close()` 或断开时不等待仍在运行的任务处理器，取消经 `AbortSignal` 传达。被踢出后由客户端关闭自己的连接，不再重连。重连只恢复连接，不会自行重放任务或启动执行。
+- **定时回调插件**：`SchedulePlugin(collaboration)` 的 `schedule`（按周期重复）与 `scheduleOnce`（延迟一次）在协同链路上登记回调，每个回调把自己的结果或错误作为该任务的终态回报；错误文本先脱敏。`cancel` 取消尚未开始的回调并中止正在运行的回调，`close()` 取消全部回调。
+- **定时任务工具**：`ScheduleTools` 注册 `schedule_list`、`schedule_create`、`schedule_update`、`schedule_delete`、`schedule_toggle`、`schedule_runs` 六个内置工具，与其他工具经过同一条权限、Hook 与回报链。创建与更新时的客户端类型、客户端与设备标识及通知发起主体取自 `ScheduleRoute`；`ScheduleRoute.worker(clientId, deviceId)` 构造 Worker 场景的路由。失败结果携带脱敏后的错误文本。
+- **任务执行器**：`TaskExecutor` 先回报 `running`，回报成功后才调用任务处理器。`running` 回报失败时任务不执行：已请求取消的按取消收尾，否则进入 `REPORT_UNKNOWN`。任务状态为 `queued`、`running`、`paused`、`success`、`failed`、`timeout`、`cancelled` 或 `report_unknown`；终态回报失败一律进入 `REPORT_UNKNOWN`，之后只补传结果，绝不重新执行任务。`flushUnknownReports` 重传这些结果，`reconcile` 按平台快照把状态未知的任务对账为终态。同一任务的重复派发只执行一次，版本号更高的派发重新执行。执行登记表的容量有界（默认 1024），已满时优先淘汰终态记录。取消只对登记表内版本匹配的任务生效；取消请求早于派发到达时暂存，并在派发后生效。忽略取消信号的处理器会被放弃，其迟到的结果不再回报。
+- **平台回报**：`PlatformTaskReporter(rest)` 的状态回报走 REST；定时任务（带 `run_record_id` 的派发）的 `running`、`success`、`failed`、`timeout`、`cancelled` 优先走协同 WS 的状态发送器，未接入发送器时改走 `POST /api/v1/agents/client/schedules/runs/{runRecordId}/report`，且 REST 回报同样携带 `duration_ms`。终态与平台已有终态冲突时抛 `ReportConflictError`，不覆盖平台记录。非定时任务的 `cancelled` 不直接改写状态：平台已是 `cancelled` 时直接确认，否则经 REST feedback 提交，再经协同 WS 发送取消状态；两条通道都不可用时抛 `TransportError`，由调用方稍后重试。
+- **定时任务处理器**：`ScheduleTaskHandler` 按 `request_mode` 路由。`agent`、`ask`、`plan` 以对应的请求类型发起对话，`reasoning` 与 `model` 取自派发的 `metadata`，其他取值视为未设置。`command` 把提示词作为 `shell_exec` 调用交给工具调度器，因此命令白名单、危险命令守卫、权限与 Hook 全部生效。`timeout_seconds` 是客户端预算，缺省 300 秒；预算耗尽时只中断本地执行并抛 `TaskTimeoutError`，不调用服务端取消。新会话按「定时任务标题：{名称}」命名，已有会话复用且不再命名，同一会话的定时任务串行执行。结果的 `summary` 取最后一条可见回复，去掉思考内容并截断到 100 字。
+- **断连恢复**：对话中途断连且会话处于断开状态时，处理器在剩余预算内按阶梯重试（1、2、5、10、20、30 秒，之后保持 30 秒）。每轮先确认平台上的运行记录：记录已是终态时抛 `TaskDetachedError` 且不回报；被更新的运行取代或定时任务已停用时抛 `TaskCancelledError`。随后发现网络冻结的检查点并通过 `resume(checkpoint)` 续跑，不重新发送提示词。服务端已停止执行时以「连接中断，自动恢复未成功」失败；检查点发现失败只按自己的计数退避，不消耗轮次。恢复不调用服务端取消。
+
 ### 5.1 对话与 REST
 
 - WS：`/api/v1/run/{flow_id_or_name}/websocket`，路径段接受 Flow ID 或名称，必须正确编码。握手鉴权只读取请求头，后端不消费 `__TOKEN__` query；经融合网关时使用 `Authorization: Bearer`，直连后端时使用 `Authorization: Bearer tyac-…` 或 `X-Taiyi-Principal-Credential` 头。
@@ -418,6 +437,36 @@ Phase 5 相对 Python SDK 没有引入新的刻意偏差。
 | 内置技能目录           | `BundledSkillProvider` 自带默认目录                                                     | 只读取调用方显式给出的目录，不做隐式发现                                                                              | 内置技能随应用分发，由应用决定位置                                    |
 | 技能安装报告           | `install_source`、`client_platform` 取 Python SDK 的标识                                | 取 `"node-sdk"`、`"node"`                                                                                             | 平台按来源区分安装渠道                                                |
 | 服务通道地址           | `resolve_service_base_url` 已接入 Agent 配置                                            | `resolveServiceBaseUrl` 已导出，尚未接入 `AgentOptions`                                                               | 该地址只在服务通道场景使用，随协同或 Worker 阶段接入                  |
+
+### 5.10 Phase 7 相对 Python 的偏差登记
+
+以下各项由测试固定。
+
+| 项                      | Python 行为                                                                       | Node 行为                                                                                                                                                                | 原因                                                    |
+| ----------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| 时长的单位与命名        | 以秒计（如 `heartbeat_interval`、`reconnect_delay`、`_SCHEDULE_RECOVERY_DELAYS`） | 以毫秒计并以 `Ms` 结尾（`heartbeatIntervalMs`、`inboundSilenceTimeoutMs`、`reconnectDelayMs`、`maxReconnectDelayMs`、`connectTimeoutMs`、`SCHEDULE_RECOVERY_DELAYS_MS`） | 与 4.4 的时长约定一致                                   |
+| 协同连接的构造          | 位置参数与关键字参数混用                                                          | `new CollaborationPlugin(baseUrl, init)`，配置集中在 `CollaborationInit`                                                                                                 | 与 `new TaiyiAgent(options)` 的写法一致                 |
+| 设备类型                | `device-type` 取 Python SDK 的标识                                                | 取 `node`                                                                                                                                                                | 平台按客户端类型区分来源                                |
+| 任务处理器的签名        | 只接收 `task`                                                                     | `(task, signal)`；`close()` 不等待仍在运行的处理器                                                                                                                       | 取消经 `AbortSignal` 传达，关闭不因未结束的处理器而挂起 |
+| 被踢出后的处理          | 等待服务端关闭连接                                                                | 客户端主动关闭自己的连接，不再重连                                                                                                                                       | 避免依赖对端关闭，便于幂等释放                          |
+| 重连延迟与错误摘要      | `reconnect_delay(attempt)` 返回秒；错误摘要取 Python 异常类名                     | `reconnectDelay(attempt)` 返回毫秒；`connectionErrorSummary` 取 JavaScript 的错误类名                                                                                    | 单位一致；异常体系不同                                  |
+| 定时回调的错误          | 原样回报                                                                          | 回报 `redact(error.message)`                                                                                                                                             | 与 4.4 的脱敏要求一致                                   |
+| Schedule 工具的组织     | 模块级函数与单独的路由参数                                                        | `ScheduleTools(rest, route?)` 的实例方法与 `static register`；`ScheduleRoute` 由初始化对象构造，另有 `static worker`                                                     | 与其他内置插件的注册方式一致                            |
+| Schedule 工具的失败结果 | 缺少 `flow_id` 时抛出异常；空对象响应被视为无结果                                 | `list` 返回失败结果；toggle 把空对象 `{}` 视为无结果；超时参数的数字字符串按正则识别；错误文本为 `redact(error.message)`                                                 | 工具失败以结果表达，不中断对话                          |
+| 任务取消的机制          | 取消 asyncio 任务                                                                 | 每次执行一个 `AbortController`；处理器签名为 `execute(task, progress, signal)`；忽略信号的处理器被放弃，其迟到的拒绝被吞掉                                               | Node 没有可取消的任务对象                               |
+| `attach()`              | `TaskExecutor.attach(task, handler, ...)` 接管已开始的任务                        | 无 `attach()`；`completeAdopted(task, result, error?)` 只补写已有执行的结果                                                                                              | 接管语义随 Phase 8 的 Worker 恢复对账一起定稿           |
+| 无等待执行              | `execute_detached(task, ...)`                                                     | `run(task)`，返回 `{ task_id, status, result, error }` 且不抛出                                                                                                          | 与 `TaskExecutor.run` 的命名一致                        |
+| 任务状态异常            | `status_code`                                                                     | `ApiError.status`                                                                                                                                                        | 与 4.3 的异常层级一致                                   |
+| 回报时的认证重试        | `WorkerAuth.execute_with_retry` 包裹状态回报                                      | Phase 7 的回报器直接使用 `RestClient`，只保留其单次 401 换牌重试                                                                                                         | 认证与换牌策略随 Phase 8 的身份 SPI 引入                |
+| 取消状态的 REST 提交    | 经身份封装器提交 feedback                                                         | `setCancelledFeedbackIdentity(clientId, deviceId)` 设置标识后提交                                                                                                        | 同上                                                    |
+| REST 定时任务回报       | REST 回报不带 `duration_ms`                                                       | REST 回报与 WS 回报一样携带 `duration_ms`                                                                                                                                | 后端对两种回报按同一口径保存时长                        |
+| 处理器的范围            | `AgentSessionTaskHandler` 同时处理定时任务、普通任务路由、接管与恢复请求          | `ScheduleTaskHandler` 只处理定时任务派发；其余随 Phase 8 实现                                                                                                            | Phase 7 的范围是协同连接与 Schedule                     |
+| 处理器依赖的 Agent 类型 | 依赖 `TaiyiAgent` 具体类                                                          | 依赖结构化的 `ScheduleAgent` 接口，`TaiyiAgent` 满足该接口                                                                                                               | 便于离线测试，不改变公开行为                            |
+| 会话命名                | 直接调用会话客户端                                                                | 新增 `TaiyiAgent.renameSession(sessionId, sessionName)`                                                                                                                  | 处理器只依赖 Agent 的公开接口                           |
+| command 模式的取消      | 处理器内部自行取消                                                                | 取消信号同时放入工具执行上下文与调度选项                                                                                                                                 | 与 4.7 的取消链一致                                     |
+| 恢复阶梯的调整          | 测试通过替换模块常量缩短阶梯                                                      | 处理器初始化项 `recoveryDelaysMs`                                                                                                                                        | 模块常量在 Node 中不可替换                              |
+| 结果中的 `run_id`       | 可能为空                                                                          | 取不到时为空字符串 `""`                                                                                                                                                  | 结果是 JSON 对象，字段保持字符串                        |
+| 执行器的私有上限        | 可通过替换私有属性调整                                                            | 不开放调整；构造项只有 `registryCapacity` 与 `logger`                                                                                                                    | 私有实现不承诺兼容                                      |
 
 Phase 6 相对 Java SDK 没有引入新的偏差。
 
@@ -558,10 +607,25 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 
 ### Phase 7 — 协同连接与 Schedule
 
-- 状态：待实施；依赖 Phase 4、6。
-- 实现显式 `start()` 的可选协同连接、握手、ready 后补投、心跳与静默检测、有界退避重连、任务与取消事件、通知回执、Schedule 插件与工具。
-- 覆盖 schedule 创建与更新链路、执行侧路由（prompt/command）、timeout 预算与终态、断连阶梯恢复、取消与取消补投、WS 优先的终态回报。
-- 退出条件：Python 与 Java 的协同协议、协同插件、Schedule 插件关键用例均有对照；默认构造 Agent 不建立协同 WS。
+- 状态：已完成（离线）；真实平台验收项待联调（见下）。依赖 Phase 4、6。
+- 已实现（`src/collaboration`、`src/plugins/schedule.ts`、`src/worker`，均从包根导出）：
+  - 协同连接：`CollaborationPlugin` 提供显式 `start()` 的连接、握手、ready 后补投通知、心跳与入站静默检测、有界退避重连、任务与取消事件、通知回执和踢出处理；`SchedulePlugin` 在协同链路上运行周期与一次性回调。
+  - Schedule 工具：`ScheduleRoute` 与 `ScheduleTools`，提供列表、创建、更新、删除、开关与运行记录六个内置工具。
+  - 任务执行：`TaskExecutor`、`PlatformTaskReporter` 与 `ScheduleTaskHandler`，覆盖先回报 running 再执行、终态回报失败后的 `REPORT_UNKNOWN` 与补传、平台快照对账、agent/ask/plan/command 四种执行路由、timeout 预算与终态、取消、断连阶梯恢复、WS 优先的终态回报。
+  - `TaiyiAgent` 新增 `renameSession`。
+- 已冻结的语义登记在 4.10，相对 Python 的偏差登记在 5.10。
+- 测试（`tests/unit`）：
+  - `collaboration`：移植 Python 的协同连接用例，覆盖握手、ready 后补投、心跳与静默检测、重连退避、任务与取消事件、通知回执、踢出与连接错误摘要，以及 `SchedulePlugin` 的周期回调、一次性回调、取消与关闭。
+  - `schedule-tools`：移植 Python 的 Schedule 工具用例，覆盖列表、创建、更新、删除、开关、运行记录的请求体与查询参数、路由字段的取值和失败结果。
+  - `task-executor`：移植 Python `worker/tasks.py` 的用例，覆盖执行前回报、重复派发、取消、暂停与恢复、脱离、容量淘汰、状态补传与快照对账，以及 REST 与 WS 两条回报通道、终态冲突和取消确认。
+  - `schedule-run`：移植 Python `test_schedule_execution.py` 与 `test_schedule_recovery.py`，覆盖元数据策略、请求路由、command 模式的白名单与守卫、timeout 预算、回报失败后的补传、摘要、会话命名、恢复阶梯的各类结果。command 模式的用例使用真实 `TaiyiAgent` 的工具链，只执行白名单内的 `echo`。
+  - 退出条件「默认构造 Agent 不建立协同 WS」由 `schedule-run` 中的用例固定：默认构造的 Agent 只发出 REST 请求。
+- `npm run check` 全部通过。
+- 遗留与范围取舍：
+  - 任务处理器的取消由每次执行的 `AbortController` 承担，没有对应 Python 的 `attach()`；接管与恢复请求随 Phase 8 的 Worker 恢复对账实现。
+  - 回报器暂不接入 `WorkerAuth` 的认证重试，身份 SPI 与换牌策略随 Phase 8 引入。
+  - 待联调（对应 8.3 的 #6、#8）：协同握手与重连、任务与取消事件的真实封套、通知补投、定时任务的创建与更新、command 模式的真实执行、timeout 与取消终态的落库结果。
+- 退出条件：Python 与 Java 的协同协议、协同插件、Schedule 插件关键用例均有对照；默认构造 Agent 不建立协同 WS。——离线部分均已满足，联调部分见上。
 
 ### Phase 8 — DigitalWorker、认证与受控子任务
 
@@ -711,6 +775,7 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 
 | 日期       | 内容                                                                                                                                                                                                                                                       |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-12 | Phase 7 完成：可选协同连接、Schedule 回调插件与工具、任务执行器、平台回报与 Schedule 任务处理器落地；新增 4.10 登记冻结的语义、5.10 登记相对 Python 的偏差，4.2 补充协同与 Schedule 的入口；`TaiyiAgent` 新增 `renameSession`                              |
 | 2026-12-12 | Phase 6 完成：REST 能力客户端、FlowRun、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 落地；新增 4.9 登记冻结的语义、5.9 登记相对 Python 的偏差，4.2 补充能力客户端、SKILL 与 MCP 的入口；新增运行时依赖 `yaml`、`adm-zip`                           |
 | 2026-12-12 | Phase 5 完成：执行控制、attach/resume/retry/repeat、断线对账、MANUAL/AUTO 恢复、网络冻结识别、恢复租约、有界 Outbox、死信对账与挂起结果客户端落地；新增 4.8 登记冻结的恢复语义、5.8 登记相对 Java 的偏差，4.2 补充 `recoverReport`、`attachWaiting` 等方法 |
 | 2026-12-12 | Phase 4 完成：插件管理器、工具调度、审批、结果回报、权限门控、命令守卫与 File/Search/Shell 插件落地；新增 4.7 登记冻结的工具链语义、5.7 登记刻意偏差，4.2 补充 `registerTool`；Outbox 移到 Phase 5                                                         |
