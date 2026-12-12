@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：Phase 0–Phase 4 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认。当前还没有 `pause`/`resume` 等执行控制、断线恢复与持久化的结果补传。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
+**当前状态：Phase 0–Phase 6 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
 
 ## 已实现（Phase 1）
 
@@ -138,11 +138,98 @@ agent.registerTool(
 - 只使用自定义工具时传入 `enableBuiltinTools: false`，不注册内置插件。
 - 可运行的完整示例见 [examples/tools.ts](examples/tools.ts)。
 
+## 已实现（Phase 5）：执行控制与恢复
+
+```ts
+import { RecoveryPolicy, TaiyiAgent } from "taiyiflow-sdk";
+
+const agent = new TaiyiAgent({
+  baseUrl: process.env.TAIYIFLOW_BASE_URL!,
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+  flowId: process.env.TAIYIFLOW_FLOW_ID!,
+  // 配置后，未送达的工具结果写入磁盘，进程重启后可以继续补传。
+  stateDirectory: process.env.TAIYIFLOW_STATE_DIR,
+  // 默认为 manual：断线后停在 disconnected，由调用方决定下一步。
+  recoveryPolicy: RecoveryPolicy.AUTO,
+});
+
+const session = agent.createSession();
+for await (const event of session.chat("帮我整理这份文档")) {
+  if (event.messageText !== undefined) {
+    process.stdout.write(event.messageText);
+  }
+}
+
+if (session.state === "paused") {
+  // 从暂停检查点继续同一次执行，不创建新的 run。
+  for await (const _event of await session.resume()) {
+    /* 继续读取事件 */
+  }
+}
+```
+
+使用要点：
+
+- `session.pause()` 请求平台暂停，执行停在 `paused`；`session.cancel()` 取消这次执行。两者都通知平台，`session.interrupt()` 只释放本地资源。
+- `session.attach()` 重接仍在执行的 run，`session.resume()` 从检查点继续。两者都不会创建新的 run；`session.retry()` 和 `session.repeat()` 才会以新的 run 重新开始。
+- 恢复策略默认为 `manual`：断线后执行停在 `disconnected`，不抛异常，由调用方选择重接、续跑或重新开始。设为 `auto` 后，SDK 在限定次数内依次尝试：从检查点续跑、重接仍在执行的 run、确认执行已丢失后重新开始。状态无法确认时不会重新开始，本次执行以 `RecoveryError` 结束。
+- 自动恢复不会重新开始出现过工具调用的执行，避免工具被重复执行。需要重新开始时由调用方显式调用 `retry()`。
+- 工具结果先保存再回报。回报失败的结果保存在 Outbox 中，之后原样补传，工具不会重新执行。未配置 `stateDirectory` 时 Outbox 只在内存中。
+- 进程重启后调用 `await agent.flushResumeReports()`，补传之前未送达的结果。
+
+## 已实现（Phase 6）：REST 能力、SKILL、媒体与 MCP
+
+```ts
+import { ApiError, RestClient, StreamableHttpMcpClient, TaiyiAgent } from "taiyiflow-sdk";
+
+const agent = new TaiyiAgent({
+  baseUrl: process.env.TAIYIFLOW_BASE_URL!,
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+  flowId: process.env.TAIYIFLOW_FLOW_ID!,
+});
+
+// REST 能力：以同一个 RestClient 构造，自动附带凭证并结构化地报告错误。
+const rest = new RestClient(process.env.TAIYIFLOW_BASE_URL!, {
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+});
+
+// MCP：把远端工具注册进 agent，它们与本地工具经过同一条权限、Hook 与回报链。
+const mcp = new StreamableHttpMcpClient(process.env.TAIYIFLOW_MCP_URL!, {
+  headers: { Authorization: `Bearer ${process.env.TAIYIFLOW_MCP_TOKEN}` },
+});
+const toolNames = await mcp.registerTools("docs", agent.plugins);
+// => ["docs" 服务下的每个工具，名称形如 "c_docs_search"]
+
+try {
+  const session = agent.createSession();
+  for await (const event of session.chat("帮我查一下报销流程")) {
+    if (event.messageText !== undefined) {
+      process.stdout.write(event.messageText);
+    }
+  }
+} catch (error) {
+  if (error instanceof ApiError) {
+    // error.status、error.errorCode 与 error.detail 保留服务端的原始信息。
+  }
+} finally {
+  // agent.close() 会关闭注册进来的 MCP 客户端；这里再调用一次是安全的。
+  await agent.close();
+}
+```
+
+使用要点：
+
+- REST 能力客户端与会话、模型、技能、记忆、配置、文件、定时任务、协同任务、通知、MCP server、主体、额度等相关，均以 `RestClient` 构造，例如 `new SessionClient(rest)`。凭证失效时刷新一次并重试。
+- `FlowRunClient` 以 REST 运行 Flow：`run` 同步等待结果，`submitAsync` 加 `awaitTask` 异步提交并轮询。`submitAsync` 抛出 `SubmissionUnknownError` 表示无法确认平台是否已受理，此时应先 `poll` 核对，不要直接重发。
+- SKILL：用 `FileSystemSkillProvider`、`BundledSkillProvider` 与 `PlatformSkillProvider` 提供技能，由 `SkillSupplier` 按请求供应，`SkillManager` 与 `SkillSynchronizer` 管理本地与平台技能。把 `skillSupplier` 与 `skillManager` 传给 `TaiyiAgent` 后，模型可以使用 `skill_list`、`skill_fetch` 等内置工具。
+- 媒体理解：`document_unstructured`、`image_understanding`、`audio_understanding` 与 `video_understanding` 默认随内置工具注册，只处理会话工作区内的文件；用 `enableMediaTools: false` 关闭。
+- 用户交互：传入 `userInteractionHandler` 后注册 `ask_user`，用于向用户提出结构化问题；传入 `enableRequestUserAction: true` 后注册 `request_user_action`，在平台支持挂起时暂停执行，等待用户本人完成登录、扫码等操作。
+- MCP：`StreamableHttpMcpClient` 连接 HTTP 服务，`StdioMcpManager` 启动本地 stdio 服务。stdio 默认拒绝所有命令和环境变量，需通过 `StdioMcpPolicy` 的 `allowedCommands` 与 `allowedEnvironment` 显式放行，工作目录限定在 workspace 内。执行被取消时，MCP 调用随之取消，SDK 不会重发 `tools/call`。
+- 以上能力的真实平台行为尚未联调。
+
 ## 目标特性
 
-- 媒体理解、SKILL、可选 Chromium、Streamable HTTP/stdio MCP（File/Search/Shell 已实现）。
-- `pause`/`cancel`/`attach`/`resume`/`retry`/`repeat`、工具挂起与有界结果 Outbox。
-- REST 能力面全集。
+- 可选 Chromium 浏览器工具。
 - 可选协同连接、DigitalWorker、身份 SPI、平台审批、加密凭证与受控子任务。
 
 不要把真实密钥写入源码、示例、配置仓库或日志。

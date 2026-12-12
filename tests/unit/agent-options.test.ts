@@ -145,10 +145,12 @@ describe("TaiyiAgent tool wiring", () => {
     ).toBe(agent);
     expect(agent.plugins.getDefinition("slow")).toBeUndefined();
     expect(agent.tools.permissionTimeoutMs).toBe(0);
+    // The builtin video understanding tool is slower than the tool just registered.
+    expect(agent.plugins.maxToolExecutionTimeMs()).toBe(59 * 60_000);
     expect(agent.newStreamWatchdog()).toEqual(
       new StreamIdleWatchdog(
         AGENT_DEFAULTS.streamIdleTimeoutMs,
-        StreamIdleWatchdog.deriveToolTimeoutMs(5_000),
+        StreamIdleWatchdog.deriveToolTimeoutMs(59 * 60_000),
       ),
     );
 

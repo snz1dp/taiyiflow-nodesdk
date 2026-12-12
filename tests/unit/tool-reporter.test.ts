@@ -88,7 +88,7 @@ describe("ToolResultReporter", () => {
         body: { suspend: { correlation_id: "corr-1", deadline: "2026-12-12T00:00:00Z" } },
       },
     ]);
-    const outcome = await underTest.reportOutcome(call(), ToolResult.suspended("call-1"));
+    const outcome = await underTest.reportPersisted(call(), ToolResult.suspended("call-1"));
     expect(outcome.suspendAck?.correlationId).toBe("corr-1");
     expect(outcome.suspendAck).toMatchObject({ notify: true });
   });
@@ -109,7 +109,7 @@ describe("ToolResultReporter", () => {
         { maxRetries: 3 },
       );
 
-      const outcome = await underTest.reportOutcome(call(), ToolResult.ok("call-1"));
+      const outcome = await underTest.reportPersisted(call(), ToolResult.ok("call-1"));
 
       expect(outcome.status).toBe("reported");
       expect(post).toHaveBeenCalledTimes(1);
@@ -127,19 +127,19 @@ describe("ToolResultReporter", () => {
 
   it("classifies failures: request defects are dead letters, transient ones are retried", async () => {
     const defect = reporter([{ status: 400, body: { code: "tool_call_success_required" } }]);
-    const dead = await defect.reporter.reportOutcome(call(), ToolResult.ok("call-1"));
+    const dead = await defect.reporter.reportPersisted(call(), ToolResult.ok("call-1"));
     expect(dead.status).toBe("dead_letter");
     expect(defect.post).toHaveBeenCalledTimes(1);
 
     const transient = reporter([new Error("socket hang up")], { maxRetries: 2 });
-    const outcome = await transient.reporter.reportOutcome(call(), ToolResult.ok("call-1"));
+    const outcome = await transient.reporter.reportPersisted(call(), ToolResult.ok("call-1"));
     expect(outcome.status).toBe("pending");
     expect(transient.post).toHaveBeenCalledTimes(3);
   });
 
   it.each([401, 403, 408, 429, 503])("retries HTTP %s", async (status) => {
     const { post, reporter: underTest } = reporter([{ status }], { maxRetries: 1 });
-    const outcome = await underTest.reportOutcome(call(), ToolResult.ok("call-1"));
+    const outcome = await underTest.reportPersisted(call(), ToolResult.ok("call-1"));
     expect(outcome.status).toBe("pending");
     expect(post).toHaveBeenCalledTimes(2);
   });
@@ -154,7 +154,7 @@ describe("ToolResultReporter", () => {
         maxRetries: 3,
         initialRetryDelayMs: 100,
       });
-      const pending = underTest.reportOutcome(call(), ToolResult.ok("call-1"));
+      const pending = underTest.reportPersisted(call(), ToolResult.ok("call-1"));
       await vi.advanceTimersByTimeAsync(0);
       expect(post).toHaveBeenCalledTimes(1);
       for (const [delay, attempts] of [

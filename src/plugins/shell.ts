@@ -19,6 +19,7 @@ import {
   processReturnCode,
   terminateProcess,
 } from "./processes.js";
+import type { UserInteractionHandler, UserInteractionResponse } from "./interaction.js";
 import { FILE_SEARCH_SKIP_DIRS } from "./search.js";
 import {
   AUDIT_NOTE,
@@ -30,6 +31,7 @@ import {
 
 const MAX_TIMEOUT_SECONDS = 6000;
 const MAX_STDIN_CHARS = 1_000_000;
+const STDIN_PROMPT_TIMEOUT_SECONDS = 300;
 const DIRECTORY_OPS_MAX_FILES = 1000;
 const DIRECTORY_LIST_DEPTH = 12;
 const CANCELLATION_POLL_MS = 50;
@@ -87,6 +89,7 @@ export interface ShellPluginInit {
   readonly processRegistry?: BackgroundProcessRegistry;
   readonly workspaceAudit?: WorkspaceAudit;
   readonly logger?: Logger;
+  readonly userInteractionHandler?: UserInteractionHandler;
 }
 
 interface BackgroundAudit {
@@ -521,6 +524,7 @@ export class ShellPlugin {
   readonly maxOutputChars: number;
   readonly processes: BackgroundProcessRegistry;
   private readonly logger: Logger;
+  private readonly userInteractionHandler: UserInteractionHandler | undefined;
   private readonly backgroundAudits = new Map<string, BackgroundAudit>();
 
   constructor(
@@ -534,6 +538,7 @@ export class ShellPlugin {
       throw new RangeError("Shell timeout and output limit must be positive");
     }
     this.logger = init.logger ?? NOOP_LOGGER;
+    this.userInteractionHandler = init.userInteractionHandler;
     const expanded = /^~(?:\/|$)/.test(workingDirectory)
       ? path.join(homedir(), workingDirectory.slice(1))
       : workingDirectory;
@@ -565,7 +570,7 @@ export class ShellPlugin {
       const cwd = this.resolveCwd(rawCwd, context.workspace);
       const timeoutSeconds = callTimeout(args["timeout"], this.timeoutMs / 1000);
       const environment = mergeEnv(args["env"]);
-      const stdin = this.resolveStdin(call, args);
+      const stdin = await this.resolveStdin(context, call, args);
       if ("error" in stdin) {
         return stdin.error;
       }
@@ -656,10 +661,11 @@ export class ShellPlugin {
     }
   }
 
-  private resolveStdin(
+  private async resolveStdin(
+    context: ToolExecutionContext,
     call: ToolCall,
     args: Readonly<Record<string, unknown>>,
-  ): { readonly value: string | null } | { readonly error: ToolResult } {
+  ): Promise<{ readonly value: string | null } | { readonly error: ToolResult }> {
     const stdinValue = args["stdin"];
     const prompt = args["stdinPrompt"];
     if (present(stdinValue) && present(prompt)) {
@@ -679,10 +685,40 @@ export class ShellPlugin {
     if (typeof prompt !== "string" || !prompt.trim()) {
       return { error: ToolResult.fail(call.id, "Invalid 'stdinPrompt' argument") };
     }
-    // Collecting stdin needs the user-interaction runtime of a later phase; fail closed until then.
-    return {
-      error: ToolResult.fail(call.id, "stdinPrompt requires a configured user interaction handler"),
-    };
+    const handler = this.userInteractionHandler;
+    if (!handler) {
+      return {
+        error: ToolResult.fail(
+          call.id,
+          "stdinPrompt requires a configured user interaction handler",
+        ),
+      };
+    }
+    let response: UserInteractionResponse;
+    try {
+      response = await handler.ask(
+        {
+          flowId: context.flowId,
+          sessionId: context.sessionId,
+          runId: context.runId,
+          taskId: context.taskId,
+          questions: [{ id: "stdin", prompt: prompt.trim() }],
+          images: [],
+          timeoutSeconds: STDIN_PROMPT_TIMEOUT_SECONDS,
+        },
+        context.signal ?? new AbortController().signal,
+      );
+    } catch (error) {
+      return { error: ToolResult.fail(call.id, redact(error)) };
+    }
+    if (response.cancelled || context.cancellationRequested?.()) {
+      return { error: ToolResult.fail(call.id, "stdin collection cancelled") };
+    }
+    const answer = response.answers["stdin"]?.[0] ?? "";
+    if (answer.length > MAX_STDIN_CHARS) {
+      return { error: ToolResult.fail(call.id, "Collected stdin exceeds the size limit") };
+    }
+    return { value: answer };
   }
 
   async processList(context: ToolExecutionContext, call: ToolCall): Promise<ToolResult> {

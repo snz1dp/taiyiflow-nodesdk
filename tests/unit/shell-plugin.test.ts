@@ -21,6 +21,7 @@ import { WorkspaceAudit, type AuditLimits } from "../../src/plugins/workspace.js
 import { PermissionGate, analyzeCommandArguments } from "../../src/security/gate.js";
 import { PermissionSettings } from "../../src/security/permission.js";
 import { ToolDispatcher } from "../../src/tools/dispatch.js";
+import type { UserInteractionRequest } from "../../src/plugins/interaction.js";
 
 const spawnCalls = vi.hoisted(() => ({ options: [] as Record<string, unknown>[] }));
 
@@ -283,6 +284,71 @@ describe("ShellPlugin contract", () => {
     const result = await run(plugin, call("1", code("", { stdinPrompt: "需要输入" })));
     expect(result.success).toBe(false);
     expect(result.error).toContain("interaction handler");
+  });
+
+  const STDIN_ECHO =
+    "let data='';process.stdin.on('data',c=>data+=c).on('end',()=>console.log(data.trim().toUpperCase()))";
+
+  it("asks the user interaction handler for stdinPrompt and feeds the answer", async () => {
+    const asked: UserInteractionRequest[] = [];
+    const plugin = shell([NODE], {
+      userInteractionHandler: {
+        ask: async (request, signal) => {
+          asked.push(request);
+          expect(signal.aborted).toBe(false);
+          return { answers: { stdin: ["typed answer"] } };
+        },
+      },
+    });
+    const result = await run(plugin, call("1", code(STDIN_ECHO, { stdinPrompt: "  需要输入  " })), {
+      sessionId: "session",
+      workspace: root,
+    });
+    expect(result.success).toBe(true);
+    expect((body(result)["output"] as string).trim()).toBe("TYPED ANSWER");
+    expect(asked).toEqual([
+      {
+        flowId: undefined,
+        sessionId: "session",
+        runId: undefined,
+        taskId: undefined,
+        questions: [{ id: "stdin", prompt: "需要输入" }],
+        images: [],
+        timeoutSeconds: 300,
+      },
+    ]);
+  });
+
+  it("fails stdinPrompt when the user cancels the question", async () => {
+    const plugin = shell([NODE], {
+      userInteractionHandler: {
+        ask: async () => ({ answers: { stdin: ["ignored"] }, cancelled: true }),
+      },
+    });
+    const result = await run(plugin, call("1", code(STDIN_ECHO, { stdinPrompt: "需要输入" })));
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("cancelled");
+  });
+
+  it("fails stdinPrompt when the handler throws or returns an oversized answer", async () => {
+    let answers: string[] = [];
+    const plugin = shell([NODE], {
+      userInteractionHandler: {
+        ask: async () => {
+          if (answers.length === 0) {
+            throw new Error("handler unavailable");
+          }
+          return { answers: { stdin: answers } };
+        },
+      },
+    });
+    const failed = await run(plugin, call("1", code(STDIN_ECHO, { stdinPrompt: "需要输入" })));
+    expect(failed.success).toBe(false);
+    expect(failed.error).toContain("handler unavailable");
+    answers = ["x".repeat(1_000_001)];
+    const oversized = await run(plugin, call("2", code(STDIN_ECHO, { stdinPrompt: "需要输入" })));
+    expect(oversized.success).toBe(false);
+    expect(oversized.error).toContain("size limit");
   });
 
   it("(test_shell_contract: test_per_call_timeout_overrides_default) honours per-call timeout", async () => {

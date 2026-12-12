@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  ApiError,
   ConfigurationError,
   ProtocolError,
   SessionConflictError,
@@ -17,17 +18,60 @@ import {
 } from "./hooks.js";
 import { ToolCall } from "./models/tool.js";
 import { registerBuiltinPlugins } from "./plugins/builtin.js";
+import { SkillManager } from "./skills/manager.js";
+import { SkillQuery, SkillSelection, validateSkillPackagePayloads } from "./skills/models.js";
+import type { SkillSupplier } from "./skills/supplier.js";
+import { SkillTools } from "./skills/tools.js";
 import { PluginManager, type ToolHandler } from "./plugins/manager.js";
+import { RequestUserActionPlugin, type UserInteractionHandler } from "./plugins/interaction.js";
+import { MediaUnderstandingPlugin } from "./plugins/media.js";
 import { PermissionGate } from "./security/gate.js";
 import { PermissionSettings, type PermissionSettingsInit } from "./security/permission.js";
-import { RestClient, pathSegment, type UnauthorizedHandler } from "./transport/rest.js";
+import { RestClient, type UnauthorizedHandler } from "./transport/rest.js";
 import { ExecutionController } from "./transport/execution.js";
 import { StreamProtocolResolver } from "./transport/protocol.js";
+import {
+  ConfigClient,
+  FileClient,
+  FlowMetadataClient,
+  MemoryClient,
+  ModelsClient,
+  SessionClient,
+  SessionGroupClient,
+  SkillClient,
+} from "./transport/capabilities.js";
+import {
+  AgentAppClient,
+  AgentPluginClient,
+  ClientDirectoryClient,
+  CollaborationTaskClient,
+  IntentionClient,
+  McpServerClient,
+  NotificationClient,
+  PlatformProbeClient,
+  QuotaCreditClient,
+  ScheduleClient,
+} from "./transport/platform.js";
 import { SseStreamClient } from "./transport/sse.js";
+import { SuspendedToolCallClient } from "./transport/suspended.js";
+import { ToolCallRecordClient } from "./transport/records.js";
 import { WebSocketStreamClient } from "./transport/websocket.js";
-import { AgentSession, SessionManager, type CreateSessionOptions } from "./session.js";
+import {
+  AgentSession,
+  SessionManager,
+  type CreateSessionOptions,
+  type SessionStream,
+} from "./session.js";
 import { StreamIdleWatchdog } from "./watchdog.js";
 import { ToolDispatcher } from "./tools/dispatch.js";
+import { CheckpointToolResultsAdapter } from "./tools/checkpoint.js";
+import {
+  FileReportOutbox,
+  InMemoryReportOutbox,
+  OutboxStatus,
+  OutboxType,
+} from "./tools/outbox.js";
+import { reconcileOutboxDeadLetters } from "./tools/reconciler.js";
 import { ReportStatus, ToolResultReporter } from "./tools/reporter.js";
 import {
   CLIENT_TYPES,
@@ -90,10 +134,26 @@ export interface AgentOptions {
   readonly workspace?: string;
   /** Registers the builtin Shell, File and Search plugins. */
   readonly enableBuiltinTools?: boolean;
+  /** Registers the document, image, audio and video understanding tools; defaults to `enableBuiltinTools`. */
+  readonly enableMediaTools?: boolean;
+  /** Enables `ask_user` and `stdinPrompt` by answering structured questions to the user. */
+  readonly userInteractionHandler?: UserInteractionHandler;
+  /** Registers `request_user_action`, which suspends the run until the user acts; off by default. */
+  readonly enableRequestUserAction?: boolean;
+  /** Supplies client skill packages for every new-start request when given with `skillManager`. */
+  readonly skillSupplier?: SkillSupplier;
+  /** Skill names whose full body is supplied even when the request does not name them. */
+  readonly defaultSkillNames?: readonly string[];
+  /** Lets the builtin skill tools create, upload and delete skills. */
+  readonly skillManager?: SkillManager;
   /** Shell commands the builtin Shell plugin may run in addition to its own defaults. */
   readonly allowedShellCommands?: readonly string[];
   readonly shellCommandTimeoutMs?: number;
   readonly sessionHooks?: readonly SessionHook[];
+  /** Directory holding the persistent report outbox; results then survive a restart. */
+  readonly stateDirectory?: string;
+  /** Replaces the default report outbox; mutually exclusive with `stateDirectory`. */
+  readonly outbox?: InMemoryReportOutbox;
   readonly onUnauthorized?: UnauthorizedHandler;
   readonly logger?: Logger;
 }
@@ -193,6 +253,12 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
   if (shellCommandTimeoutMs <= 0) {
     throw new ConfigurationError("shellCommandTimeoutMs must be positive");
   }
+  if (options.stateDirectory !== undefined && !options.stateDirectory.trim()) {
+    throw new ConfigurationError("stateDirectory must not be blank");
+  }
+  if (options.stateDirectory !== undefined && options.outbox !== undefined) {
+    throw new ConfigurationError("stateDirectory and outbox are mutually exclusive");
+  }
   const configuredWorkspace = options.workspace?.trim() || ".";
   const workspaceRoot =
     configuredWorkspace === "~"
@@ -222,6 +288,8 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
     permissionTimeoutMs: options.permissionTimeoutMs ?? AGENT_DEFAULTS.permissionTimeoutMs,
     clientType,
     enableBuiltinTools: options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
+    enableMediaTools:
+      options.enableMediaTools ?? options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
     shellCommandTimeoutMs,
     workspace: path.resolve(workspaceRoot),
     requestDefaults: resolveRequestDefaults(options.requestDefaults),
@@ -242,7 +310,31 @@ export class TaiyiAgent {
   private readonly accessToken: () => string | Promise<string>;
   readonly plugins: PluginManager;
   readonly tools: ToolDispatcher;
+  readonly outbox: InMemoryReportOutbox;
   readonly toolReporter: ToolResultReporter;
+  readonly toolCallRecords: ToolCallRecordClient;
+  readonly suspendedTools: SuspendedToolCallClient;
+  /** Internal: keeps the tool results of a paused run queued until the platform resumes it. */
+  readonly checkpointAdapter: CheckpointToolResultsAdapter;
+  readonly sessionGroups: SessionGroupClient;
+  readonly models: ModelsClient;
+  readonly skills: SkillClient;
+  readonly memories: MemoryClient;
+  readonly config: ConfigClient;
+  readonly flowMetadataApi: FlowMetadataClient;
+  readonly files: FileClient;
+  readonly schedules: ScheduleClient;
+  readonly collaborationTasks: CollaborationTaskClient;
+  readonly mcpServers: McpServerClient;
+  readonly intentions: IntentionClient;
+  readonly clientDirectory: ClientDirectoryClient;
+  readonly quotaCredits: QuotaCreditClient;
+  readonly probes: PlatformProbeClient;
+  readonly agentApps: AgentAppClient;
+  readonly agentPlugins: AgentPluginClient;
+  private readonly skillSupplier: SkillSupplier | undefined;
+  private readonly defaultSkillNames: readonly string[];
+  private readonly sessionApi: SessionClient;
   readonly workspace: string;
   readonly streamHooks: StreamHook[] = [];
   readonly sessionHooks: SessionHook[] = [];
@@ -254,6 +346,7 @@ export class TaiyiAgent {
   private serviceConfigFailure: { at: number; error: unknown } | undefined;
   private serviceConfigLoad: Promise<ServiceConfig> | undefined;
   private concurrencyCheck: Promise<void> = Promise.resolve();
+  private readonly resumeDrains = new Set<Promise<void>>();
   private closed = false;
 
   constructor(options: AgentOptions) {
@@ -279,10 +372,31 @@ export class TaiyiAgent {
     this.plugins = new PluginManager(resolved.logger);
     this.workspace = resolved.workspace;
     if (resolved.enableBuiltinTools) {
-      registerBuiltinPlugins(this.plugins, this.workspace, resolved.allowedShellCommands ?? [], {
-        shellCommandTimeoutMs: resolved.shellCommandTimeoutMs,
-        logger: resolved.logger,
-      });
+      registerBuiltinPlugins(
+        this.plugins,
+        this.workspace,
+        resolved.allowedShellCommands ?? [],
+        {
+          shellCommandTimeoutMs: resolved.shellCommandTimeoutMs,
+          logger: resolved.logger,
+          enableMedia: resolved.enableMediaTools,
+          userInteractionHandler: resolved.userInteractionHandler,
+          metadataProvider: async () => this.getFlowMetadata(await this.resolveFlowId()),
+        },
+        this.rest,
+      );
+    } else if (resolved.enableMediaTools) {
+      MediaUnderstandingPlugin.register(this.plugins, this.rest, { logger: resolved.logger });
+    }
+    if (resolved.enableRequestUserAction) {
+      RequestUserActionPlugin.register(this.plugins, () => this.supportSuspend());
+    }
+    this.skillSupplier = resolved.skillSupplier;
+    this.defaultSkillNames = [...(resolved.defaultSkillNames ?? [])];
+    if (this.skillSupplier && resolved.skillManager) {
+      new SkillTools(this.skillSupplier, resolved.skillManager, this.defaultSkillNames).register(
+        this.plugins,
+      );
     }
     const settings = resolved.permissionSettings;
     this.tools = new ToolDispatcher(this.plugins, {
@@ -296,7 +410,115 @@ export class TaiyiAgent {
         ),
       permissionTimeoutMs: resolved.permissionTimeoutMs,
     });
-    this.toolReporter = new ToolResultReporter(this.rest);
+    this.outbox =
+      resolved.outbox ??
+      (resolved.stateDirectory
+        ? new FileReportOutbox(resolved.stateDirectory, {}, { logger: resolved.logger })
+        : new InMemoryReportOutbox({}, { logger: resolved.logger }));
+    this.toolReporter = new ToolResultReporter(this.rest, { outbox: this.outbox });
+    this.toolCallRecords = new ToolCallRecordClient(this.rest);
+    this.suspendedTools = new SuspendedToolCallClient(this.rest);
+    this.checkpointAdapter = new CheckpointToolResultsAdapter(this.outbox);
+    this.sessionApi = new SessionClient(this.rest);
+    this.sessionGroups = new SessionGroupClient(this.rest);
+    this.models = new ModelsClient(this.rest);
+    this.skills = new SkillClient(this.rest);
+    this.memories = new MemoryClient(this.rest);
+    this.config = new ConfigClient(this.rest);
+    this.flowMetadataApi = new FlowMetadataClient(this.rest);
+    this.files = new FileClient(this.rest);
+    this.schedules = new ScheduleClient(this.rest);
+    this.collaborationTasks = new CollaborationTaskClient(this.rest);
+    this.mcpServers = new McpServerClient(this.rest);
+    this.intentions = new IntentionClient(this.rest);
+    this.clientDirectory = new ClientDirectoryClient(this.rest);
+    this.quotaCredits = new QuotaCreditClient(this.rest);
+    this.probes = new PlatformProbeClient(this.rest);
+    this.agentApps = new AgentAppClient(this.rest);
+    this.agentPlugins = new AgentPluginClient(this.rest);
+  }
+
+  notifications(): NotificationClient {
+    return new NotificationClient(this.rest);
+  }
+
+  /** Resolves dead-letter outbox entries against the platform's tool call records; never replays. */
+  reconcileDeadLetters(init: { logger?: Logger } = {}): Promise<number> {
+    return reconcileOutboxDeadLetters(this.outbox, this.toolCallRecords, this.suspendedTools, init);
+  }
+
+  /**
+   * Resumes the persisted checkpoint submissions of this flow without executing any tool. A
+   * session already registered for an entry keeps the entry for its own recovery.
+   */
+  async flushResumeReports(): Promise<void> {
+    const flowId = await this.resolveFlowId();
+    const entries = this.outbox.listAll();
+    if (
+      entries.some(
+        (entry) =>
+          entry.type === OutboxType.CHECKPOINT_TOOL_RESULTS &&
+          entry.flowId === flowId &&
+          entry.status === OutboxStatus.DEAD_LETTER,
+      )
+    ) {
+      await this.reconcileDeadLetters();
+    }
+    for (const entry of this.outbox.listAll()) {
+      if (entry.type !== OutboxType.CHECKPOINT_TOOL_RESULTS || entry.flowId !== flowId) {
+        continue;
+      }
+      if (entry.status === OutboxStatus.DEAD_LETTER || !entry.isDue) {
+        continue;
+      }
+      if (!entry.sessionId || this.sessions.get(entry.sessionId)) {
+        continue;
+      }
+      const session = this.createSession({ sessionId: entry.sessionId });
+      let stream: SessionStream | undefined;
+      try {
+        stream = await session.recoverReport(entry);
+      } catch (error) {
+        this.sessions.remove(session);
+        this.logger.warn(
+          `Unable to resume stored report ${entry.id} for session ${entry.sessionId}`,
+          { error: redact(String(error)) },
+        );
+        continue;
+      }
+      if (!stream) {
+        this.sessions.remove(session);
+        continue;
+      }
+      // The producer runs unobserved; draining keeps its bounded queue from blocking.
+      const drain: Promise<void> = drainStream(stream).then(() => {
+        this.resumeDrains.delete(drain);
+      });
+      this.resumeDrains.add(drain);
+    }
+  }
+
+  /** Internal: the raw session status, or `undefined` when the platform has no such session. */
+  async sessionStatus(sessionId: string): Promise<Record<string, unknown> | undefined> {
+    const flowId = await this.resolveFlowId();
+    let response: unknown;
+    try {
+      response = await this.sessionApi.get(flowId, sessionId);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        return undefined;
+      }
+      throw error;
+    }
+    if (typeof response !== "object" || response === null || Array.isArray(response)) {
+      throw new ProtocolError("Session status response must be an object");
+    }
+    return response as Record<string, unknown>;
+  }
+
+  /** Internal: a session id assigned by the platform, used when a restart loses the old session. */
+  newSessionId(): Promise<string> {
+    return this.sessionApi.createSessionId();
   }
 
   get eventQueueSize(): number {
@@ -373,6 +595,7 @@ export class TaiyiAgent {
     }
     this.closed = true;
     await this.sessions.interruptAll();
+    await Promise.allSettled([...this.resumeDrains]);
     await this.plugins.close();
     this.rest.close();
   }
@@ -467,15 +690,22 @@ export class TaiyiAgent {
     );
   }
 
+  /** Whether the platform can resume a suspended run; an unreadable configuration reads as false. */
+  async supportSuspend(): Promise<boolean> {
+    try {
+      return (await this.getServiceConfig()).supportSuspend;
+    } catch {
+      return false;
+    }
+  }
+
   /** Internal: caches the feature view of one flow. */
   async getFlowMetadata(flowId: string): Promise<FlowMetadata> {
     const cached = this.flowMetadata.get(flowId);
     if (cached) {
       return cached;
     }
-    const metadata = FlowMetadata.fromWire(
-      await this.rest.get(`/api/v1/run/${pathSegment(flowId)}/metadata`),
-    );
+    const metadata = await this.flowMetadataApi.get(flowId);
     this.flowMetadata.set(flowId, metadata);
     return metadata;
   }
@@ -491,6 +721,7 @@ export class TaiyiAgent {
     if (request.executionMode === "attach" || request.executionMode === "resume") {
       request.availableTools = structuredClone(context.availableTools);
       request.clientMcpServers = structuredClone(context.clientMcpServers);
+      request.clientSkillPackages = structuredClone(context.clientSkillPackages);
       request.requestedSkillNames = [...context.requestedSkillNames];
       context.lastRequest = structuredClone(request);
       return;
@@ -548,6 +779,33 @@ export class TaiyiAgent {
       }
     }
     context.clientMcpServers = structuredClone(request.clientMcpServers);
+    if (this.skillSupplier && request.clientSkillPackages === undefined) {
+      const snapshot = await this.skillSupplier.supply(
+        new SkillQuery({
+          flowId,
+          sessionId: session.sessionId,
+          requestMode: request.requestType,
+          availableTools: requestToolNames(request),
+        }),
+        new SkillSelection({
+          requestedNames: request.requestedSkillNames ?? [],
+          defaultNames: this.defaultSkillNames,
+        }),
+      );
+      request.clientSkillPackages = snapshot.asWire();
+      request.requestedSkillNames = [...snapshot.requestedSkillNames];
+      context.skillDiagnostics = [...snapshot.diagnostics];
+    }
+    if (request.clientSkillPackages !== undefined) {
+      if (!Array.isArray(request.clientSkillPackages)) {
+        throw new RangeError("client_skill_packages must be an array");
+      }
+      validateSkillPackagePayloads(request.clientSkillPackages);
+    }
+    context.clientSkillPackages = structuredClone(
+      Array.isArray(request.clientSkillPackages) ? request.clientSkillPackages : [],
+    );
+    context.requestedSkillNames = [...(request.requestedSkillNames ?? [])];
     context.lastRequest = structuredClone(request);
   }
 
@@ -587,6 +845,7 @@ export class TaiyiAgent {
           allowedTools: requestToolNames(lastRequest),
           workspace: this.workspaceFor(flowId, session.sessionId),
           cancellationRequested: () => session.toolCancellationRequested,
+          signal,
           capabilities: {
             requestedSkillNames: [...context.requestedSkillNames],
             skillDiagnostics: [...context.skillDiagnostics],
@@ -612,8 +871,16 @@ export class TaiyiAgent {
         });
         return;
       }
-      const outcome = await this.toolReporter.reportOutcome(call, result);
+      const payload = ToolResultReporter.buildPayload(call, result);
+      session.notePendingResult(call.id, payload);
+      const outcome = await this.toolReporter.reportPayload(payload);
+      if (outcome.status !== ReportStatus.PENDING) {
+        session.settlePendingResult(call.id);
+      }
       if (outcome.status !== ReportStatus.REPORTED) {
+        if (!outcome.persisted) {
+          session.markRecoveryUnsafe();
+        }
         await session.notifyStreamError(
           new ToolExecutionError(`Failed to report tool result for call ${call.id}`),
         );
@@ -672,6 +939,16 @@ export class TaiyiAgent {
       this.logger.warn(`Unable to load /api/v1/config: ${redact(String(error))}`);
       throw error;
     }
+  }
+}
+
+async function drainStream(stream: SessionStream): Promise<void> {
+  try {
+    for await (const _event of stream) {
+      void _event;
+    }
+  } catch (error) {
+    void error;
   }
 }
 

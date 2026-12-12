@@ -142,6 +142,9 @@ export class SessionClosedError extends TaiyiFlowError {}
 
 export class SessionConflictError extends TaiyiFlowError {}
 
+/** A skill operation failed for a reason other than invalid input (a `RangeError`). */
+export class SkillError extends TaiyiFlowError {}
+
 export class ToolExecutionError extends TaiyiFlowError {}
 
 export class ApprovalTimeoutError extends ToolExecutionError {}
@@ -151,3 +154,20 @@ export class RecoveryError extends TaiyiFlowError {}
 export class OutboxError extends RecoveryError {}
 
 export class ReportConflictError extends RecoveryError {}
+
+export class FlowRunError extends TransportError {}
+
+/** The platform may or may not have accepted the submission; never resubmit blindly. */
+export class SubmissionUnknownError extends FlowRunError {}
+
+export class FlowRunTimeoutError extends FlowRunError {
+  readonly taskId: string;
+  readonly cancellationRequested: boolean;
+
+  constructor(taskId: string, cancellationRequested: boolean) {
+    const suffix = cancellationRequested ? " after cancellation was requested" : "";
+    super(`Flow task did not reach a terminal status before timeout${suffix}`);
+    this.taskId = taskId;
+    this.cancellationRequested = cancellationRequested;
+  }
+}

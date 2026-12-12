@@ -126,7 +126,10 @@ const suspendedToolResultItemModel = strictWireModel("SuspendedToolResultItem", 
 
 /** One final-result backfill entry; `callId` and `correlationId` are mutually exclusive locators. */
 export type SuspendedToolResultItem = ReturnType<typeof suspendedToolResultItemModel.fromWire>;
-export const SuspendedToolResultItem = { fromWire: suspendedToolResultItemModel.fromWire };
+export const SuspendedToolResultItem = {
+  fromWire: suspendedToolResultItemModel.fromWire,
+  toWire: suspendedToolResultItemModel.toWire,
+};
 
 const toolSuspendAckModel = looseWireModel("ToolSuspendAck", {
   correlation_id: z.string(),

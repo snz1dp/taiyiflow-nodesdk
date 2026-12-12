@@ -192,6 +192,19 @@ export function appendQuery(path: string, params?: QueryParams): string {
   return `${path}${path.includes("?") ? "&" : "?"}${query}`;
 }
 
+/** The error a non-2xx raw response raises; for callers that opted out of raiseForStatus. */
+export async function apiErrorFromResponse(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<ApiError> {
+  return new ApiError(response.status, parseDetail(await response.text()), {
+    method,
+    path,
+    headers: response.headers,
+  });
+}
+
 function parseDetail(body: string): unknown {
   if (!body.trim()) {
     return undefined;
@@ -348,7 +361,8 @@ export class RestClient {
         ...options.headers,
         "Content-Type": `multipart/form-data; boundary=${boundary}`,
       },
-      body: multipartBody(boundary, upload) as unknown as RequestInit["body"],
+      // Rebuilt on every attempt: a consumed stream cannot be resent after a token refresh.
+      body: () => multipartBody(boundary, upload) as unknown as RequestInit["body"],
     });
   }
 
@@ -358,7 +372,7 @@ export class RestClient {
     options: RequestOptions & {
       json?: JsonBody;
       form?: Readonly<Record<string, string>>;
-      body?: RequestInit["body"];
+      body?: RequestInit["body"] | (() => RequestInit["body"]);
       anonymous?: boolean;
     } = {},
   ): Promise<unknown> {
@@ -448,7 +462,7 @@ export class RestClient {
         init.body = new URLSearchParams(options.form);
         headers["Content-Type"] = "application/x-www-form-urlencoded";
       } else if (options.body !== undefined) {
-        init.body = options.body;
+        init.body = typeof options.body === "function" ? options.body() : options.body;
         init.duplex = "half";
       }
       const scope = requestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
@@ -519,7 +533,7 @@ export class RestClient {
 interface SendOptions extends RawRequestOptions {
   readonly json?: JsonBody;
   readonly form?: Readonly<Record<string, string>>;
-  readonly body?: RequestInit["body"];
+  readonly body?: RequestInit["body"] | (() => RequestInit["body"]);
   readonly anonymous?: boolean;
   readonly loginPageCheck?: boolean;
   readonly redirectCheck?: boolean;

@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0、Phase 1、Phase 2、Phase 3、Phase 4 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批与内置插件已落地，Phase 5 待实施。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 6 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地，Phase 7 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -59,24 +59,25 @@ Python SDK 源码约 1.9 万行（不含测试、示例与文档），测试 149
 
 D1–D9 已于 2026-12-12 按建议定案，下表为定案后的技术选型；决策依据与被否选项见第 10 节。
 
-| 项目       | 定案                                                                        | 决策点 |
-| ---------- | --------------------------------------------------------------------------- | ------ |
-| 运行时     | Node.js 22 及以上（当前维护中的 LTS）                                       | D2     |
-| 语言       | TypeScript，`strict` 全开；源码 ESM，使用 `node:` 协议前缀导入内置模块      | —      |
-| 分发       | npm 包，版本从 `0.1.0` 起，0.x 阶段 minor 可含破坏性变更                    | D1     |
-| 模块格式   | 仅 ESM（`"type": "module"`），带类型声明的双入口条件导出                    | D2     |
-| 包结构     | 单包，按子路径导出可选能力（`/worker`、`/browser`、`/otel`）                | D3     |
-| HTTP / SSE | Node 内置 `fetch` 流式读取，自行严格解析 SSE 帧；不引入 HTTP 框架           | —      |
-| WebSocket  | `ws`（握手需要自定义 `Authorization` 头）                                   | D5     |
-| 数据模型   | `zod` 定义线上 schema，出站字段拼写校验、入站前向兼容                       | D4     |
-| 取消与清理 | `AbortSignal` 贯穿取消与超时；资源提供幂等 `close()`，不依赖隐式全局状态    | —      |
-| 进程       | `child_process.spawn`，`shell: false`；POSIX 进程组与进程树清理             | —      |
-| 凭证加密   | Node 内置 `crypto` 的 AES-256-GCM；主密钥来自环境变量或权限 0600 的密钥文件 | —      |
-| 浏览器     | `playwright-core` 作为可选同伴依赖，使用方自备 Chromium                     | D7     |
-| MCP        | 自行实现 Streamable HTTP 与 stdio 客户端                                    | D6     |
-| 测试       | Vitest；本地假 WS/SSE/REST 服务；`@types/ws` 等类型齐全                     | D8     |
-| 静态检查   | `tsc --noEmit`、ESLint（含 `@typescript-eslint` 推荐规则）、Prettier        | D8     |
-| 可观测性   | 可注入 logger；OpenTelemetry 作为可选子路径，核心包不依赖                   | —      |
+| 项目           | 定案                                                                                       | 决策点 |
+| -------------- | ------------------------------------------------------------------------------------------ | ------ |
+| 运行时         | Node.js 22 及以上（当前维护中的 LTS）                                                      | D2     |
+| 语言           | TypeScript，`strict` 全开；源码 ESM，使用 `node:` 协议前缀导入内置模块                     | —      |
+| 分发           | npm 包，版本从 `0.1.0` 起，0.x 阶段 minor 可含破坏性变更                                   | D1     |
+| 模块格式       | 仅 ESM（`"type": "module"`），带类型声明的双入口条件导出                                   | D2     |
+| 包结构         | 单包，按子路径导出可选能力（`/worker`、`/browser`、`/otel`）                               | D3     |
+| HTTP / SSE     | Node 内置 `fetch` 流式读取，自行严格解析 SSE 帧；不引入 HTTP 框架                          | —      |
+| WebSocket      | `ws`（握手需要自定义 `Authorization` 头）                                                  | D5     |
+| 数据模型       | `zod` 定义线上 schema，出站字段拼写校验、入站前向兼容                                      | D4     |
+| SKILL 与技能包 | `yaml` 解析 front matter，`adm-zip` 读写技能包；随 Phase 6 引入，开发依赖 `@types/adm-zip` | —      |
+| 取消与清理     | `AbortSignal` 贯穿取消与超时；资源提供幂等 `close()`，不依赖隐式全局状态                   | —      |
+| 进程           | `child_process.spawn`，`shell: false`；POSIX 进程组与进程树清理                            | —      |
+| 凭证加密       | Node 内置 `crypto` 的 AES-256-GCM；主密钥来自环境变量或权限 0600 的密钥文件                | —      |
+| 浏览器         | `playwright-core` 作为可选同伴依赖，使用方自备 Chromium                                    | D7     |
+| MCP            | 自行实现 Streamable HTTP 与 stdio 客户端                                                   | D6     |
+| 测试           | Vitest；本地假 WS/SSE/REST 服务；`@types/ws` 等类型齐全                                    | D8     |
+| 静态检查       | `tsc --noEmit`、ESLint（含 `@typescript-eslint` 推荐规则）、Prettier                       | D8     |
+| 可观测性       | 可注入 logger；OpenTelemetry 作为可选子路径，核心包不依赖                                  | —      |
 
 核心依赖保持最小。标「—」的条目属于 Node 平台的直接推论（例如握手鉴权头、流式读取），不单列决策点；如有异议可在拍板时一并提出。
 
@@ -152,25 +153,32 @@ try {
 
 ### 4.2 命名映射
 
-| Python / Java                              | Node 目标 API                                                      | 语义                                                   |
-| ------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ |
-| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)`                                          | 构造时校验必填配置                                     |
-| `agent.session()` / `newSession()`         | `agent.createSession({ sessionId?, sessionHooks?, streamHooks? })` | 新建隔离会话，可指定 `sessionId` 与会话级 Hook         |
-| `chat(...)`                                | `chat(input, options?)`                                            | 返回 `AsyncIterable<StreamEvent>`                      |
-| `on_stream()` / `onStream()`               | `onStream()`                                                       | 注册流 Hook                                            |
-| `register_tool()`                          | `registerTool(name, handler, { definition })`                      | 注册自定义工具；只有带 definition 的工具才会声明给平台 |
-| `on_tool()` / `onToolExecution()`          | `onToolExecution()`                                                | 注册工具 Hook                                          |
-| `on_permission()` / `onPermission()`       | `onPermission()`                                                   | 注册权限 Hook                                          |
-| `on_session()` / `onLifecycle()`           | `onLifecycle()`                                                    | 注册会话 Hook                                          |
-| `pause()` / `cancel()`                     | 同名异步方法                                                       | 服务端执行控制                                         |
-| `attach()` / `resume()`                    | 同名方法，返回事件流                                               | 重接原执行或检查点，不主动新建 run                     |
-| `retry()` / `repeat()`                     | 同名方法，返回事件流                                               | 明确创建新 run                                         |
-| `approve()` / `deny()`                     | 同名同步方法，返回 `boolean`                                       | 裁决本地待审批工具；未知或重复回执返回 `false`         |
-| `interrupt()`                              | 同名方法                                                           | 仅取消本地执行与流资源                                 |
-| `wait(timeout=None)`                       | `wait({ timeoutMs?, signal? })`                                    | 等待会话结束                                           |
-| `aclose()` / `shutdown()`                  | `close()`                                                          | 幂等释放资源                                           |
-| `worker.start()` / `aclose()`              | `start()` / `stop()`                                               | 明确生命周期与资源所有权                               |
-| `flow_adapter=`                            | `flowAdapter`                                                      | 定制新执行首帧的回调，attach/resume 不经过             |
+| Python / Java                                          | Node 目标 API                                                                          | 语义                                                   |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `TaiyiAgent(...)` / `TaiyiAgent.builder()`             | `new TaiyiAgent(options)`                                                              | 构造时校验必填配置                                     |
+| `agent.session()` / `newSession()`                     | `agent.createSession({ sessionId?, sessionHooks?, streamHooks? })`                     | 新建隔离会话，可指定 `sessionId` 与会话级 Hook         |
+| `chat(...)`                                            | `chat(input, options?)`                                                                | 返回 `AsyncIterable<StreamEvent>`                      |
+| `on_stream()` / `onStream()`                           | `onStream()`                                                                           | 注册流 Hook                                            |
+| `register_tool()`                                      | `registerTool(name, handler, { definition })`                                          | 注册自定义工具；只有带 definition 的工具才会声明给平台 |
+| `on_tool()` / `onToolExecution()`                      | `onToolExecution()`                                                                    | 注册工具 Hook                                          |
+| `on_permission()` / `onPermission()`                   | `onPermission()`                                                                       | 注册权限 Hook                                          |
+| `on_session()` / `onLifecycle()`                       | `onLifecycle()`                                                                        | 注册会话 Hook                                          |
+| `pause()` / `cancel()`                                 | 同名异步方法                                                                           | 服务端执行控制                                         |
+| `attach()` / `resume()`                                | `attach()`、`resume(checkpoint?)`，返回事件流                                          | 重接原执行或检查点，不主动新建 run                     |
+| `retry()` / `repeat()`                                 | 同名方法，返回事件流                                                                   | 明确创建新 run                                         |
+| `recover_report()`                                     | `session.recoverReport(entry)`，返回事件流或 `undefined`                               | 只补传 Outbox 里存的检查点结果，不执行工具             |
+| `attach_waiting()`                                     | `attachWaiting(runId)`                                                                 | 新会话接管平台确认处于等待中的 run                     |
+| —                                                      | `agent.reconcileDeadLetters()`、`agent.flushResumeReports()`                           | 重连后对账死信；重启后补传本 Flow 的检查点结果         |
+| `approve()` / `deny()`                                 | 同名同步方法，返回 `boolean`                                                           | 裁决本地待审批工具；未知或重复回执返回 `false`         |
+| `interrupt()`                                          | 同名方法                                                                               | 仅取消本地执行与流资源                                 |
+| `wait(timeout=None)`                                   | `wait({ timeoutMs?, signal? })`                                                        | 等待会话结束                                           |
+| `aclose()` / `shutdown()`                              | `close()`                                                                              | 幂等释放资源                                           |
+| `worker.start()` / `aclose()`                          | `start()` / `stop()`                                                                   | 明确生命周期与资源所有权                               |
+| `flow_adapter=`                                        | `flowAdapter`                                                                          | 定制新执行首帧的回调，attach/resume 不经过             |
+| `FlowRunClient` 与各能力客户端                         | 同名类，均以 `RestClient` 构造                                                         | 同步与异步 Flow 执行、REST 能力面，见 4.9              |
+| `SkillManager` / `SkillSynchronizer` / `SkillSupplier` | 同名类                                                                                 | SKILL 的本地与平台管理、安装同步、按请求供应，见 4.9   |
+| `mcp.register_tools(client, name, plugins)`            | `registerTools(client, serverName, pluginManager)`，也可用 `client.registerTools(...)` | 注册为 `c_{serverName}_{工具名}`，走同一条工具链       |
+| `StdioMcpManager.instance(config)`                     | 同名方法                                                                               | 按配置复用 stdio MCP 实例                              |
 
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
@@ -196,7 +204,7 @@ try {
 - **时长与 Hook**：配置中的时长一律用毫秒并以 `Ms` 结尾（`timeoutMs`、`recoveryMinBackoffMs`）。四类 Hook 的回调既可同步也可异步返回（`MaybePromise<T>`），按注册顺序依次等待执行，Agent 级 Hook 先于会话级 Hook。流 Hook 与会话 Hook 是观察者，其异常被捕获并经 logger 记录，不影响事件流；工具 Hook 与权限 Hook 的异常使该次工具调用失败并照常回报。
 - **权限判定**：`PermissionPolicy` 为 `auto` / `confirm` / `readonly`。`confirm` 对写操作给出 `ask`，对只读工具给出 `allow`；`readonly` 采用只读白名单，名单外一律 `deny`。权限 Hook 的 `onPermission` 可直接返回 `PermissionDecision`，或返回带 `reason` 的 `PermissionResult`（替代 Python 的 `PermissionHook.evaluate`）。
 - **取消**：用户取消只通过 `AbortSignal` 传入，SDK 不把它包装成异常，也不吞成普通失败结果。
-- **Agent 配置**：`resolveAgentOptions` 在构造时校验 `baseUrl`（非空且为 http/https 绝对地址）、`flowId`、`clientType`、队列与并发上限、恢复次数与退避区间、各项超时；`flowId` 可省略，由后续阶段在执行时解析服务端默认 Flow。`AgentOptions` 随各阶段补充：Phase 3 增加 `logger` 与 `onUnauthorized`，Phase 4 增加 workspace、shell 与权限选项（见 4.7）；Outbox、SKILL、浏览器与身份相关选项随各自阶段补充。
+- **Agent 配置**：`resolveAgentOptions` 在构造时校验 `baseUrl`（非空且为 http/https 绝对地址）、`flowId`、`clientType`、队列与并发上限、恢复次数与退避区间、各项超时；`flowId` 可省略，由后续阶段在执行时解析服务端默认 Flow。`AgentOptions` 随各阶段补充：Phase 3 增加 `logger` 与 `onUnauthorized`，Phase 4 增加 workspace、shell 与权限选项（见 4.7），Phase 5 增加 `stateDirectory`、`outbox` 与恢复相关选项（见 4.8）；SKILL、浏览器与身份相关选项随各自阶段补充。
 
 Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCancel`、`ScheduleCancel`、`ReleasePush`、`ResumeRequest`）在 Python 中为手工解析的数据类，放到 Phase 7/8 随协同连接实现；`FlowMetadata` 在 Phase 4 只为工具供应增加了最小只读模型（`agent.getFlowMetadata`），完整字段与对照测试放到 Phase 6。
 
@@ -253,7 +261,46 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
   - Shell（`shell`/`bash`/`execute_command`/`shell_exec`）：用 `spawn` 直接启动、不经过系统 shell，第一个词元必须精确命中 `allowedShellCommands`（默认为空，即全部拒绝）；超时为 `shellCommandTimeoutMs`（默认 30000），单次调用可用 `timeout`（秒）覆盖。后台进程通过 `process_list`/`process_output`/`process_stop`/`process_cleanup`/`task_delete` 管理，句柄是 SDK 私有的随机标识，只在其所属会话内有效；停止会结束整个进程树，会话关闭时停止该会话的后台进程，单次执行结束不停止。
 - **新增配置**：`AgentOptions` 增加 `workspace`、`enableBuiltinTools`、`allowedShellCommands`、`shellCommandTimeoutMs`（必须为正数）、`permissionHook`、`permissionHooks`、`permissionSettings`。
 
-## 5. 协议与行为对齐清单
+### 4.8 Phase 5 冻结的恢复与 Outbox 语义
+
+以下语义已随 Phase 5 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`ExecutionController`、`SessionClient`、`ToolCallRecordClient`、`SuspendedToolCallClient`、`ExternalToolResultClient`、`CheckpointToolResultsAdapter`、`PlatformResultReconciler`、`InMemoryReportOutbox`、`FileReportOutbox` 与 `ResumeLeaseRegistry` 从包根导出。
+
+- **执行控制**：`pause()` 调用 `POST /api/v1/run/sessions/{sessionId}/pause`，受理后进入 `pausing`，等流以关闭事件或暂停检查点结束后落到 `paused`；调用失败则回到之前的状态。`cancel()` 调用同路径下的 `cancel`。两者只作用于平台，`interrupt()` 只取消本地资源，不通知服务端，也不终止 `paused`/`suspended` 的冻结执行。
+- **attach / resume**：`attach()` 以 `attach` 模式重接原 run，带上当前的 `afterEventId` 与执行游标；`resume(checkpoint?)` 未传检查点时经 `GET /api/v1/run/checkpoints/resumable` 发现，并经 `GET /api/v1/agents/flows/{flowId}/sessions/{sessionId}` 核对会话。二者都不创建新 run；`retry()` / `repeat()` 才以新 `runId` 创建新 run，`repeat()` 遇到 `paused`/`suspended` 先取消。检查点属于其他会话或 run、处于 `waiting`、不可续跑时抛 `RecoveryError`，不发起恢复。attach 收到的 `run_snapshot` 显示 run 停在可续跑的检查点上时，流以关闭事件结束后落到 `disconnected` 而不是 `done`，由显式 `resume` 或 AUTO 恢续推进。
+- **恢复策略**：默认 MANUAL。流断开（缺少关闭事件、网络冻结后的关闭、服务重启关闭码 1012）时，MANUAL 停在 `disconnected`，本次执行正常结束不抛异常，由调用方决定 `attach`/`resume`/`retry`。AUTO 按 `recoveryMaxAttempts`（默认 2）做有界对账，每次对账只走下面一条路径：
+  1. 存在可用检查点：`requires_user_resume` 的检查点落到 `paused`，否则获取恢复租约后 `resume`。
+  2. run 处于等待外部结果：落到 `suspended`，不重启。
+  3. 原 run 仍在执行：`attach`。
+  4. run 已在服务端完成或取消：分别落到 `done`、`cancelled`。
+  5. 确认执行丢失（会话不存在、`run_status` 为失败、检查点过期）且允许重启：以新 `runId` 重新开始。旧会话已不存在时，先经 `GET /api/v1/session_id` 取得平台分配的会话标识，再把会话重新登记到新标识下。
+  6. 其余情况：状态未知，退避后重试，次数用尽后本次执行以 `RecoveryError` 结束。执行已丢失但不符合重启条件时同样以 `RecoveryError` 结束，不重新开始。
+- **禁止自动重启的条件**：`autoRestartOnExecutionLoss` 为 `false`、没有可重放的输入、本次执行里出现过工具调用、结果曾无法持久化、检查点带有等待中的调用或不确定副作用时，不自动重新开始。授权类错误、协议错误和 400/401/402/403/404/422 直接终止恢复，不重试。
+- **退避**：每次对账前先等待一段时间，从 `recoveryMinBackoffMs`（默认 500）起逐次翻倍，上限为 `recoveryMaxBackoffMs`。服务端在 503 重启中或网络冻结事件里给出的 `retry_after` 作为等待时间的下限，同样受上限约束。
+- **网络冻结**：收到 `agent_loop_network_freeze_requested` 后，`close { run_finished: true }` 不算完成，按断线处理；用户暂停、挂起和授权错误仍然优先。同一次执行里重复出现的冻结事件只触发一次对账。
+- **恢复租约**：同一个 `<sessionId>/<checkpointId>` 在同一进程内只允许一个持有者，租约默认 300000 ms，随流上的事件续期，在进入终态、`paused`、`disconnected` 或失败时释放。租约被占用时 AUTO 退避后重试。
+- **建立超时**：`resume`/`attach` 的流在 `resumeEstablishTimeoutMs`（默认 60000，0 表示关闭）内没有收到任何事件时，本次连接以 `RecoveryError` 结束；收到第一个事件后不再检查。
+- **恢复时重放的请求内容**：`attach`/`resume` 原样重放本次 run 开始时的 `client_mcp_servers` 与 `available_tools` 快照，不随当前插件变化。`retry`/`repeat`/安全重启沿用快照里的 `client_mcp_servers`，`available_tools` 则按当前插件重新推导（与 Java 的差异见 5.8）。
+- **Outbox**：每个工具结果先写入 Outbox 再回报，回报失败或被中断的条目保留，之后以相同内容补传，不重新执行工具。默认上限为 1000 条、单条 1 MiB、总量 16 MiB、累计重试 32 次。未配置 `stateDirectory` 时 Outbox 只在内存中，进程退出后丢失；配置后每个条目保存为 `stateDirectory/report-outbox` 下的独立文件，重启后可继续补传。`stateDirectory` 与自定义 `outbox` 互斥。
+- **回报结果分类**：平台以 `tool_call_paused`/`tool_call_cancelled` 拒绝时视为已处理并删除。单次回报内最多重试 3 次；仍未成功的条目保持 `pending`，到期后随下一次 attach 或补传重试。累计失败达到 Outbox 的重试上限，或遇到其他请求缺陷（如 400）时，条目进入 `dead_letter`，不再自动重放。Outbox 已满或条目超限时，该结果只尝试直接回报一次，不保留。
+- **检查点结果**：暂停或断线时未获确认的工具结果合并为一条检查点条目，随下一次 `resume` 一起提交；平台接受的标志是恢复流上的第一个事件。条目内容相同则标识相同，重复提交保持幂等。未能持久化时，本次执行不再自动恢复。
+- **对账**：`agent.reconcileDeadLetters()` 用平台的工具调用记录（`GET /api/v1/agents/flows/{flowId}/sessions/{sessionId}/messages/{messageId}/tool-calls`）逐条判断死信：平台已持有结果、调用已因暂停作废或已取消的条目被删除；平台状态无法确定的条目保留，不重放。
+- **重启后补传**：`agent.flushResumeReports()` 只处理本 Flow 的检查点条目，为每个条目建立会话并调用 `recoverReport(entry)`；已登记会话的条目留给该会话自己处理。
+- **工具挂起**：工具结果带 `suspend` 表示平台在等待外部系统的最终结果。`SuspendedToolCallClient` 提供 `submitResults`（`POST /api/v1/run/sessions/{sessionId}/tool-results`）、`listWaiting`、`get` 与 `decide`；`ExternalToolResultClient` 以结果令牌（`X-Taiyi-Result-Token`）或服务账号经 `POST /api/v1/external/agent-loop/tool-results` 回填。结果令牌不写日志、不持久化。
+- **新增配置**：`AgentOptions` 增加 `stateDirectory`、`outbox`；`recoveryPolicy`、`recoveryMaxAttempts`、`recoveryMinBackoffMs`、`recoveryMaxBackoffMs`、`autoRestartOnExecutionLoss`、`resumeEstablishTimeoutMs` 自本阶段起生效。
+
+### 4.9 Phase 6 冻结的能力、SKILL、媒体与 MCP 语义
+
+以下语义已随 Phase 6 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。各能力客户端、`FlowRunClient`、SKILL 类、媒体与交互插件以及 `src/mcp` 下的类均从包根导出。
+
+- **能力客户端**：各客户端以 `RestClient` 构造（如 `new SessionClient(rest)`），因此共用 4.5 的鉴权、超时、取消、登录页防御、结构化 `ApiError` 与单操作最多一次 401 换牌重试。覆盖 `SessionClient`、`SessionGroupClient`、`ModelsClient`、`SkillClient`、`MemoryClient`、`ConfigClient`、`FileClient`、`FlowMetadataClient`、`ScheduleClient`、`CollaborationTaskClient`、`NotificationClient`、`McpServerClient`、`IntentionClient`、`PrincipalClient`、`ClientDirectoryClient`、`QuotaCreditClient`、`AgentAppClient`、`AgentPluginClient` 与 `PlatformProbeClient`；列表类接口使用 `offset`/`limit`，`NotificationClient.recent` 的 `limit` 为 1–100。待办与知会的载荷模型 `TodoCreate`、`NoticeCreate`、`NotificationPolicy` 及其上限常量一并导出。端点路径已对后端 `8006605956` 逐个核对，真实响应字段待联调。
+- **FlowRun**：`FlowRunClient` 提供 `run`（同步等待）、`submitAsync`、`poll`、`cancel` 与 `awaitTask`。`submitAsync` 只在平台返回 HTTP 202 且带有 `task_id` 时视为受理成功；传输失败、其他 2xx 或响应无法解析时抛 `SubmissionUnknownError`，此时任务可能已被受理，调用方须先用 `poll` 核对，不得直接重发。非 2xx 仍抛 `ApiError`。`cancel` 要求 HTTP 202。`awaitTask` 按有界的 `overallTimeoutMs` 轮询到终态，超时或调用方取消时尽力取消平台任务，分别抛 `FlowRunTimeoutError`（带 `taskId` 与 `cancellationRequested`）和取消原因；任务本身不会被重新提交。
+- **上传**：`FileClient.upload` 与 `uploadMany` 都先校验再上传，任一文件不合格时不发送任何文件。文件必须是非空、非符号链接的普通文件；单次数量与单文件大小受 `UploadLimits`（`onceMaxFileCount`、`maxFileSizeBytes`）约束，扩展名由 `allowedExtensions` 约束，未给出时不限制。上传地址为 `/api/v1/agents/upload/{flowId}`，会话标识放在查询参数 `session_id` 中。
+- **SKILL**：`SkillDocumentParser` 解析 `SKILL.md` 的 front matter 与正文，`safeSkillRelativePath` 拒绝越界路径。`SkillProvider` 有三个实现：`FileSystemSkillProvider`、`BundledSkillProvider`（只读取调用方显式给出的目录）与 `PlatformSkillProvider`；`SkillRegistry` 与 `SkillSupplier` 按 `SkillSupplyPolicy` 为每次请求生成 `SkillSupplySnapshot`。`SkillManager(workspaceSkills, userSkills, client?)` 管理本地与平台技能，并提供 `installArchive`；`SkillSynchronizer(client, userSkills, mode, confirmation?)` 按 `SkillSyncMode` 把平台技能包安装到用户技能目录，覆盖前经过 `confirmation`。`SkillTools` 注册 `skill_list`、`skill_fetch`、`skill_create`、`skill_upload` 与 `skill_delete` 五个内置工具，仅在 `AgentOptions` 同时给出 `skillSupplier` 与 `skillManager` 时注册。`AgentOptions.skillSupplier` 为每次新执行的请求供应 `client_skill_packages`；attach/resume 原样重放本次 run 开始时的技能包，不重新供应。技能包上限为 64 个条目、单文件 1,000,000 字节、总量 4,000,000 字节，目录发现的默认上限见 `DEFAULT_SKILL_LIMITS`。
+- **媒体**：`MediaUnderstandingPlugin` 注册 `document_unstructured`、`image_understanding`、`audio_understanding`、`video_understanding` 四个工具；文档理解同步等待结果，图片、音频与视频理解异步提交后轮询。文件必须位于会话工作区内，整批文件在上传前完成校验；平台支持的扩展名与各项 Flow 标识取自平台配置。会话选中的模型不支持图片时不传该模型，避免图片被平台静默丢弃。选中的模型被平台拒绝时清除模型后至多重试一次，其他错误不重试；受理结果未知时不重发。执行被取消时返回失败结果并尽力取消平台任务。失败结果标明失败阶段（校验、上传或理解）与已上传的文件，便于调用方判断副作用。四个工具按类型声明 29–59 分钟的执行时限，流空闲看门狗等待工具的时间相应提高到 60 分钟（与 Python 一致）。`enableMediaTools` 缺省跟随 `enableBuiltinTools`。
+- **交互插件**：`ask_user`（配置了 `userInteractionHandler` 时注册）把 1–10 个结构化问题和最多 4 张图片交给处理器，`timeout_seconds` 为 1–1800 的整数，缺省 300；执行被取消时返回失败结果。`request_user_action`（`enableRequestUserAction: true` 时注册）在平台声明 `feature_flags.support_suspend` 时挂起执行并等待用户操作，否则返回「不支持」的失败结果；`title` 不超过 40 字，`timeout_seconds` 为 1–86400，缺省 1800。`session_context` 随内置工具注册，返回会话与执行的标识、请求模式、子任务能力、允许的工具名与 Flow 元数据。三者与其他工具经过同一条权限、Hook 与回报链。`agent.supportSuspend()` 读取平台的挂起开关，读取失败按 `false` 处理。
+- **MCP 公共部分**：协议版本为 `2025-03-26`。`registerTools` 把服务端的每个工具注册为 `c_{serverName}_{工具名}`，由插件管理器执行，因此 HTTP MCP、stdio MCP、内置工具与自定义工具经过同一条权限、Hook、并发、取消与回报链。`callTool` 接受 `AbortSignal`，注册的处理器把执行上下文的 `signal` 传入；被取消或超时的调用不会由 SDK 重发 `tools/call`。
+- **Streamable HTTP MCP**：`StreamableHttpMcpClient(serverUrl, init)` 先完成 `initialize` 与 `notifications/initialized`，之后每个请求都带上服务端颁发的 `Mcp-Session-Id`。请求同时接受 JSON 与 SSE 响应，SSE 响应取 JSON-RPC `id` 与请求一致的帧；202 或空响应体视为通知已被受理。响应体默认最多 1 MiB，超限时中断读取并释放连接。单次请求默认 30 秒超时，超时抛 `MCP HTTP request timed out`，连接失败抛 `MCP HTTP request failed`。`fetch` 与 `logger` 可注入。`close()` 幂等；持有会话时发送 DELETE 结束会话，失败只经 logger 告警。
+- **stdio MCP**：`StdioMcpServerConfig.parse` 读取 `stdio://命令 参数…`（按空白切分，不解释引号与转义）或承载 JSON 对象的 `data:` URI，`fromDict` 读取配置对象。`StdioMcpPolicy` 默认拒绝全部命令与显式环境变量，只继承 `HOME`、`LOGNAME`、`PATH`、`SHELL`、`TERM`、`USER` 中已存在的变量；工作目录经解析后必须位于 workspace 内且是目录，符号链接逃逸与不存在的目录都被拒绝。默认上限为 16 个服务、64 个参数、单个参数 16384 字符、单帧 1 MiB、进程寿命 30 分钟，停止等待 2 秒。进程用 `spawn` 启动且不启用系统 shell；stdout 支持换行与 `Content-Length:` 两种分帧。帧超限、非法帧或进程退出都会结束进程并使未决请求失败；单个请求默认 30 秒超时，取消与超时只移除待答请求。`StdioMcpManager` 按配置的哈希复用实例，进程结束后移除实例；`registerTools` 把管理器登记为可关闭插件，关闭插件管理器即结束它持有的进程。配置的字符串与调试输出只包含参数个数与环境变量个数；子进程的 stderr 只排空，不保存、不记录。
 
 本节按 Python SDK 已落地的行为登记，Phase 0 须对后端 `8006605956` 逐条复核并把差异登记到本节。
 
@@ -345,7 +392,34 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 | 工作区审计测试             | 按真实时间断言扫描耗时             | 时间轴按 1/10 缩放后断言                                                             | CI 机器的文件系统耗时波动大，缩放后断言的仍是同一降级语义        |
 | 持久化 Outbox 与检查点     | 随工具调度实现                     | 放到 Phase 5                                                                         | 本阶段的回报重试在内存中完成，持久化补传依赖 Phase 5 的恢复流程  |
 
-## 6. 分阶段实施
+### 5.8 Phase 5 相对 Java 的偏差登记
+
+以下两项 Node 沿用 Python SDK 的行为，与 Java SDK 不同，均由测试固定。
+
+| 项                                 | Java 行为                                        | Node 行为（与 Python 一致）                                                                                  | 原因                                             |
+| ---------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| 新 run 的 `available_tools`        | `startFromTemplate` 重放快照里的 `c_local_` 名称 | `retry`/`repeat`/执行丢失后的重启只重放 `client_mcp_servers`，`available_tools` 按当前插件重新推导为定义对象 | 新 run 的工具目录反映当前已注册的插件            |
+| attach/resume 的 `available_tools` | 重放快照里的 `c_local_` 名称                     | 原样重放本次 run 开始时的快照，其中本地工具是定义对象                                                        | 恢复时的工具绑定以 `client_mcp_servers` 快照为准 |
+
+两项差异不影响恢复：后端在 `available_tools` 里只识别工具名称，定义对象会被忽略，本地工具的绑定来自同一请求里的 `client_mcp_servers`。真实平台上的 resume 请求以联调结果为准。
+
+Phase 5 相对 Python SDK 没有引入新的刻意偏差。
+
+### 5.9 Phase 6 相对 Python 的偏差登记
+
+以下各项由测试固定。
+
+| 项                     | Python 行为                                                                             | Node 行为                                                                                                             | 原因                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| MCP 调用的取消         | `call_tool` 不接收取消信号                                                              | `callTool(toolName, args, { signal })`；注册的工具把执行上下文的 `signal` 传给 MCP 调用，取消后以中止原因拒绝且不重发 | 与 4.4 的 `AbortSignal` 取消约定一致                                  |
+| MCP 客户端标识         | `clientInfo.name` 为 `taiyiflow-pythonsdk`                                              | 为 `taiyiflow-sdk`                                                                                                    | 与包名一致                                                            |
+| stdio 的时长与 stderr  | 以秒计（`request_timeout`、`max_lifetime`、`stop_timeout`）；保留 64 KiB 的 stderr 尾部 | 以毫秒计并以 `Ms` 结尾；只排空 stderr，不保存                                                                         | 时长与 4.4 的约定一致；未被使用的尾部只会无谓缓存可能含敏感信息的内容 |
+| SKILL 的解析与打包依赖 | 使用 Python 自身的 YAML 与 zip 实现                                                     | 新增运行时依赖 `yaml`、`adm-zip`（开发依赖 `@types/adm-zip`）                                                         | Node 不重复实现 YAML 解析与 zip 读写                                  |
+| 内置技能目录           | `BundledSkillProvider` 自带默认目录                                                     | 只读取调用方显式给出的目录，不做隐式发现                                                                              | 内置技能随应用分发，由应用决定位置                                    |
+| 技能安装报告           | `install_source`、`client_platform` 取 Python SDK 的标识                                | 取 `"node-sdk"`、`"node"`                                                                                             | 平台按来源区分安装渠道                                                |
+| 服务通道地址           | `resolve_service_base_url` 已接入 Agent 配置                                            | `resolveServiceBaseUrl` 已导出，尚未接入 `AgentOptions`                                                               | 该地址只在服务通道场景使用，随协同或 Worker 阶段接入                  |
+
+Phase 6 相对 Java SDK 没有引入新的偏差。
 
 状态取值：待实施 / 进行中 / 待联调 / 已完成。「离线完成」与「待联调」同义（离线退出条件已满足，真实平台验收项待使用方执行）。只有代码、测试和文档均达到退出条件才可标记已完成。
 
@@ -435,19 +509,52 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 
 ### Phase 5 — 执行控制、恢复、Outbox 与挂起
 
-- 状态：待实施；依赖 Phase 4。
-- 实现 pause/cancel/attach/resume/retry/repeat、检查点发现、断线对账、MANUAL/AUTO 恢复、网络冻结识别与有界 Outbox。
-- 实现工具挂起链路：挂起回报、检查点终态三态、`run_snapshot` 恢复语义、回填/查询/投票客户端、外部系统回填入口。
-- 覆盖多轮会话、断线、重连、执行丢失、不确定工具副作用、补偿重报、损坏记录隔离和重启补传。
-- 退出条件：任何恢复路径都不会把「状态未知」当成「可安全重放」；恢复测试可证明不重复执行工具。
+- 状态：已完成（离线）；真实平台验收项待联调（见下）。依赖 Phase 4。
+- 已实现（`src/session.ts`、`src/agent.ts`、`src/tools`、`src/transport`，均从包根导出）：
+  - `AgentSession` 新增 `pause`、`cancel`、`attach`、`resume`、`retry`、`repeat`、`recoverReport`、`attachWaiting`；断线对账与 MANUAL/AUTO 恢复。
+  - `ExecutionController`（pause、cancel、可恢复检查点列表）、`SessionClient`（会话状态、平台分配会话标识）。
+  - `InMemoryReportOutbox`、`FileReportOutbox`：有界的结果与检查点条目存储；`ToolResultReporter` 改为先入 Outbox 再回报。
+  - `CheckpointToolResultsAdapter`：暂停或断线时未获确认的结果随 `resume` 提交。
+  - `ToolCallRecordClient`、`PlatformResultReconciler`、`agent.reconcileDeadLetters`：用平台记录对账死信。
+  - `agent.flushResumeReports`：重启后补传本 Flow 的检查点结果。
+  - `ResumeLeaseRegistry`：同一检查点在同一进程内只有一个恢复者。
+  - `SuspendedToolCallClient`、`ExternalToolResultClient`：挂起结果提交、查询、投票与外部回填。
+- 已冻结的语义登记在 4.8，相对 Java 的偏差登记在 5.8。
+- 测试（`tests/unit`、`tests/transport`）：
+  - `recovery`：移植 Python `test_recovery.py`、`test_network_freeze.py`、`test_suspend_session.py`、`test_resume_lease.py` 的对应场景，覆盖暂停与恢复、attach、检查点优先于 attach、执行丢失后的安全重启与禁止重启、retry/repeat、网络冻结的各种先后顺序、服务重启关闭码、`retry_after` 退避下限、恢复次数耗尽、挂起与暂停的终态判定、恢复租约的获取、续期、过期接管与冲突重试、建立超时。
+  - `outbox`、`tool-reporter`：条目上限与超限、损坏记录隔离、幂等标识、先入 Outbox 再回报、补传不重新执行工具。
+  - `reconciliation`：死信对账的各判定分支，未知状态不重放。
+  - `suspended`：挂起结果提交、查询、投票与外部回填客户端的请求与响应解析。
+- `npm run check` 全部通过，语句覆盖率 91.7%。
+- 退出条件：任何恢复路径都不会把「状态未知」当成「可安全重放」；恢复测试可证明不重复执行工具。——离线部分均已满足：状态未知时只退避重试直至以 `RecoveryError` 结束；出现过工具调用的执行不自动重启；补传只重发 Outbox 中已保存的结果。
+- 遗留与范围取舍：
+  - 恢复租约只在单个进程内生效，多实例之间的互斥依赖平台；与 Java、Python 一致，不新增主备或选举。
+  - Outbox 默认只在内存中，需要跨进程重启补传时由调用方配置 `stateDirectory`。
+  - 未提供独立的恢复示例；恢复相关方法的用法见 4.8。
+  - 待联调（对应 8.3 的 #4、#5）：真实平台的 pause/cancel 受理与状态迁移、检查点列表与会话状态字段、执行丢失后的重启、网络冻结事件、挂起结果提交与外部回填。
 
 ### Phase 6 — REST 能力全集、SKILL、媒体与 MCP
 
-- 状态：待实施；依赖 Phase 2、4。
-- 完成会话、技能、记忆、配置、文件、定时任务、协同任务、MCP server、Flow 元数据与 FlowRun、通知、主体等客户端，统一鉴权、结构化错误与单操作最多一次 401 换牌重试。
-- 实现 SKILL 来源、供应、解析、同步与平台技能包；媒体理解与文档、图片工具。
-- 实现 Streamable HTTP MCP 与 stdio MCP 的生命周期、分帧、JSON-RPC 关联、工具注册、安全策略、容量限制和取消清理；注册后统一进入插件管理与工具调度链。
-- 退出条件：能力端点与后端核查一致；MCP 取消不隐式重放 `tools/call`，敏感配置不持久化。
+- 状态：已完成（离线）；真实平台验收项待联调（见下）。依赖 Phase 2、Phase 4。
+- 已实现（`src/transport`、`src/models`、`src/skills`、`src/plugins`、`src/mcp`，均从包根导出）：
+  - REST 能力客户端：会话与分组、模型、技能、记忆、配置、文件上传下载、定时任务、协同任务、通知、MCP server、意图、主体、客户端目录、额度与积分、Agent 应用与插件、平台探活；`FlowRunClient` 与完整的 `FlowMetadata`。
+  - SKILL：文档解析、文件系统/内置/平台三种来源、注册表与按请求供应、本地与平台管理、安装同步、技能包的创建与检查、五个内置技能工具。
+  - 媒体与交互：`MediaUnderstandingPlugin`、`ImageUnderstandingService`、`AskUserPlugin`、`RequestUserActionPlugin`、`SessionContextPlugin`。
+  - MCP：`StreamableHttpMcpClient`、`StdioMcpClient`、`StdioMcpManager`、`StdioMcpPolicy`、`StdioMcpServerConfig` 与 `registerTools`。
+  - `AgentOptions` 新增 `enableMediaTools`、`userInteractionHandler`、`enableRequestUserAction`、`skillSupplier`、`skillManager`；`TaiyiAgent` 新增 `supportSuspend()`。
+- 已冻结的语义登记在 4.9，相对 Python 的偏差登记在 5.9。
+- 测试（`tests/transport`、`tests/unit`）：
+  - `capabilities`、`ecosystem`、`flow-run`：只连接本机回环地址上的临时假服务，覆盖各端点的路径与查询参数、上传校验、同步与异步 Flow 执行、受理结果未知时不重发、超时与取消时的尽力取消。
+  - `skills`、`skillLifecycle`：移植 Python 的 SKILL 解析、发现、供应、同步与技能包用例，覆盖路径穿越、条目与体积上限、覆盖确认。
+  - `media`：文档与图片等媒体理解、整批校验、符号链接、模型回退、超时与取消、平台不可达。
+  - `interaction`：`ask_user`、`request_user_action`、`session_context` 的参数校验、取消、超时与注册条件。
+  - `mcp`：移植 Python `test_mcp.py`，覆盖 HTTP 初始化与会话、SSE 响应匹配、取消不重放、远程错误与响应上限；stdio 的分帧、注册与进程归属、取消与超时、进程退出、帧上限、安全策略、符号链接逃逸与容量上限，并以 `process.execPath` 启动真实子进程验证默认的进程工厂。
+- `npm run check` 全部通过。
+- 遗留与范围取舍：
+  - `ask_user`、`request_user_action` 与 `session_context` 在原计划的阶段划分中没有明确归属，随本阶段一并实现。
+  - `resolveServiceBaseUrl` 已导出但尚未接入 `AgentOptions`，随协同或 Worker 阶段接入。
+  - 待联调（对应 8.3 的 #11）：各能力端点的真实响应字段、媒体 Flow 的提交与结果、真实 MCP 服务端、平台 `feature_flags.support_suspend` 的取值。
+- 退出条件：能力端点路径与后端代码核对一致；MCP 取消不隐式重放 `tools/call`；stdio 的命令与环境变量默认全拒绝，敏感配置不进入字符串输出、日志或持久化。——离线部分均已满足，联调部分见上。
 
 ### Phase 7 — 协同连接与 Schedule
 
@@ -602,12 +709,14 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 
 ## 11. 变更记录
 
-| 日期       | 内容                                                                                                                                                                                               |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-12 | Phase 4 完成：插件管理器、工具调度、审批、结果回报、权限门控、命令守卫与 File/Search/Shell 插件落地；新增 4.7 登记冻结的工具链语义、5.7 登记刻意偏差，4.2 补充 `registerTool`；Outbox 移到 Phase 5 |
-| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                                             |
-| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                                         |
-| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数                    |
-| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                                              |
-| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                                          |
-| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                                             |
+| 日期       | 内容                                                                                                                                                                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-12 | Phase 6 完成：REST 能力客户端、FlowRun、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 落地；新增 4.9 登记冻结的语义、5.9 登记相对 Python 的偏差，4.2 补充能力客户端、SKILL 与 MCP 的入口；新增运行时依赖 `yaml`、`adm-zip`                           |
+| 2026-12-12 | Phase 5 完成：执行控制、attach/resume/retry/repeat、断线对账、MANUAL/AUTO 恢复、网络冻结识别、恢复租约、有界 Outbox、死信对账与挂起结果客户端落地；新增 4.8 登记冻结的恢复语义、5.8 登记相对 Java 的偏差，4.2 补充 `recoverReport`、`attachWaiting` 等方法 |
+| 2026-12-12 | Phase 4 完成：插件管理器、工具调度、审批、结果回报、权限门控、命令守卫与 File/Search/Shell 插件落地；新增 4.7 登记冻结的工具链语义、5.7 登记刻意偏差，4.2 补充 `registerTool`；Outbox 移到 Phase 5                                                         |
+| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                                                                                                     |
+| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                                                                                                 |
+| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数                                                                            |
+| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                                                                                                      |
+| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                                                                                                  |
+| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                                                                                                     |

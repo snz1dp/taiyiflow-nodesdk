@@ -17,11 +17,15 @@ export {
   type ApiErrorInit,
   SessionClosedError,
   SessionConflictError,
+  SkillError,
   ToolExecutionError,
   ApprovalTimeoutError,
   RecoveryError,
   OutboxError,
   ReportConflictError,
+  FlowRunError,
+  SubmissionUnknownError,
+  FlowRunTimeoutError,
   isLicenseDetail,
   licenseErrorFromCloseReason,
   redact,
@@ -56,6 +60,7 @@ export {
   SessionEventQueue,
   SessionManager,
   SessionStream,
+  ResumeLeaseRegistry,
   type ChatOptions,
   type CreateSessionOptions,
   type SessionHooks,
@@ -150,6 +155,27 @@ export { registerBuiltinPlugins, type BuiltinPluginsInit } from "./plugins/built
 export { FilePlugin, type FilePluginOptions, type FilePluginCallOptions } from "./plugins/files.js";
 export { SearchPlugin, FILE_SEARCH_SKIP_DIRS, type SearchPluginOptions } from "./plugins/search.js";
 export { ShellPlugin, type ShellPluginInit, type DeclaredOperation } from "./plugins/shell.js";
+export {
+  MediaUnderstandingPlugin,
+  ImageUnderstandingService,
+  type MediaUnderstandingInit,
+} from "./plugins/media.js";
+export {
+  AskUserPlugin,
+  RequestUserActionPlugin,
+  SessionContextPlugin,
+  REQUEST_USER_ACTION_ATTENTION_KIND,
+  REQUEST_USER_ACTION_DEFAULT_TIMEOUT_SECONDS,
+  REQUEST_USER_ACTION_MAX_TIMEOUT_SECONDS,
+  REQUEST_USER_ACTION_MAX_TITLE_LENGTH,
+  REQUEST_USER_ACTION_UNSUPPORTED_MESSAGE,
+  type InteractionImage,
+  type InteractionQuestion,
+  type SupportSuspend,
+  type UserInteractionHandler,
+  type UserInteractionRequest,
+  type UserInteractionResponse,
+} from "./plugins/interaction.js";
 
 export {
   PermissionSettings,
@@ -193,6 +219,7 @@ export {
   type TokenProvider,
   type UnauthorizedHandler,
   appendQuery,
+  apiErrorFromResponse,
   isLoginRedirect,
   normalizeLoginPathPatterns,
   pathSegment,
@@ -218,6 +245,188 @@ export { NOOP_LOGGER, type Logger } from "./logger.js";
 
 export { ExecutionController } from "./transport/execution.js";
 
+export {
+  ConfigClient,
+  FileClient,
+  FlowMetadataClient,
+  MemoryClient,
+  ModelsClient,
+  SessionClient,
+  SessionGroupClient,
+  SkillClient,
+  validateFiles,
+  type UploadedFile,
+  type FileUploadInit,
+  type SessionGroupListInit,
+  type SessionListInit,
+  type UploadLimits,
+} from "./transport/capabilities.js";
+
+export {
+  AgentAppClient,
+  AgentPluginClient,
+  ClientDirectoryClient,
+  CollaborationTaskClient,
+  IntentionClient,
+  McpServerClient,
+  NotificationClient,
+  PlatformProbeClient,
+  PrincipalClient,
+  QuotaCreditClient,
+  ScheduleClient,
+  type AgentAppListInit,
+  type AgentPluginListInit,
+  type CollaborationVersion,
+  type NotificationReadResult,
+} from "./transport/platform.js";
+
+export {
+  FlowRunClient,
+  type FlowRunPollOptions,
+  type FlowRunResult,
+  type FlowRunTask,
+} from "./transport/flow-run.js";
+
+export { resolveServiceBaseUrl } from "./transport/service-endpoints.js";
+
+export { Delivery } from "./models/delivery.js";
+
+export {
+  MAX_NOTICE_PER_HOUR,
+  MAX_NOTICE_TTL_SECONDS,
+  MAX_TODO_EXPIRES_IN_SECONDS,
+  NOTICE_CHANNELS,
+  NOTICE_INTENTS,
+  TODO_DELIVERY_POLICIES,
+  NoticeCreate,
+  NotificationPolicy,
+  TodoCreate,
+} from "./models/principal.js";
+
+export {
+  ToolCallRecord,
+  ToolCallRecordClient,
+  type ToolCallRecordListInit,
+} from "./transport/records.js";
+
+export {
+  ExternalToolResultClient,
+  RESULT_TOKEN_HEADER,
+  SuspendedToolCallClient,
+  type ToolResultItemInput,
+} from "./transport/suspended.js";
+
+export { CheckpointToolResultsAdapter } from "./tools/checkpoint.js";
+
+export {
+  PlatformResultReconciler,
+  ReconcileVerdict,
+  reconcileOutboxDeadLetters,
+} from "./tools/reconciler.js";
+
+export {
+  FileReportOutbox,
+  InMemoryReportOutbox,
+  OUTBOX_LIMIT_DEFAULTS,
+  OutboxEntry,
+  OutboxStatus,
+  OutboxType,
+  canonicalText,
+  checkpointResultsEntry,
+  clientResultEntry,
+  entryId,
+  newSubmissionId,
+  payloadHash,
+  resolveOutboxLimits,
+  type OutboxLimits,
+  type PreparedToolResults,
+} from "./tools/outbox.js";
+
 export { StreamProtocolResolver } from "./transport/protocol.js";
 
 export { StreamIdleWatchdog, withIdleWatchdog } from "./watchdog.js";
+
+export {
+  DEFAULT_SKILL_LIMITS,
+  EMPTY_SKILL_SUPPLY,
+  SkillDefinition,
+  SkillQuery,
+  SkillSelection,
+  SkillSupplyPolicy,
+  SkillSupplySnapshot,
+  clientSkillAsWire,
+  clientSkillFileAsWire,
+  clientSkillPackageAsWire,
+  skillKey,
+  summarizeSkill,
+  validateSkillPackagePayloads,
+  validateSkillPackages,
+  type ClientSkillDefinition,
+  type ClientSkillFile,
+  type ClientSkillPackage,
+  type SkillDefinitionInit,
+  type SkillLimits,
+} from "./skills/models.js";
+
+export {
+  SkillSource,
+  SkillSyncMode,
+  SkillSyncStatus,
+  type SkillSource as SkillSourceValue,
+  type SkillSyncMode as SkillSyncModeValue,
+  type SkillSyncStatus as SkillSyncStatusValue,
+} from "./skills/constants.js";
+
+export { SkillDocumentParser, safeSkillRelativePath } from "./skills/parser.js";
+
+export {
+  BundledSkillProvider,
+  FileSystemSkillProvider,
+  PlatformSkillProvider,
+  type DiscoveredSkills,
+  type SkillProvider,
+} from "./skills/providers.js";
+
+export { SkillRegistry, SkillSupplier, type SkillDiscovery } from "./skills/supplier.js";
+
+export { SkillManager, SkillSynchronizer } from "./skills/manager.js";
+
+export { SkillTools } from "./skills/tools.js";
+
+export {
+  MAX_ARCHIVE_ENTRIES,
+  MAX_ARCHIVE_ENTRY_BYTES,
+  MAX_ARCHIVE_TOTAL_BYTES,
+  createSkillArchive,
+  inspectSkillArchive,
+  readDeclaredSkillFile,
+  safeArchivePath,
+  validateSkillSlug,
+} from "./skills/archives.js";
+
+export {
+  MCP_PROTOCOL_VERSION,
+  McpError,
+  type McpClient,
+  type McpTool,
+  parseTools,
+  parseResult,
+  registerTools,
+} from "./mcp/base.js";
+
+export { StreamableHttpMcpClient, type StreamableHttpMcpInit } from "./mcp/http.js";
+
+export {
+  DEFAULT_INHERITED_ENVIRONMENT,
+  StdioMcpClient,
+  StdioMcpManager,
+  StdioMcpPolicy,
+  StdioMcpServerConfig,
+  takeFrames,
+  type StdioMcpClientInit,
+  type StdioMcpManagerInit,
+  type StdioMcpPolicyInit,
+  type StdioMcpProcess,
+  type StdioMcpProcessFactory,
+  type StdioMcpServerConfigInit,
+} from "./mcp/stdio.js";

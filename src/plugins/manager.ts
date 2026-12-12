@@ -74,6 +74,8 @@ export interface ToolExecutionContext {
   /** Absolute path of the workspace; handlers must confine file access to it. */
   readonly workspace?: string;
   readonly cancellationRequested?: () => boolean;
+  /** Aborts when the run is cancelled or interrupted; long operations should stop and release. */
+  readonly signal?: AbortSignal;
   readonly capabilities?: Readonly<Record<string, unknown>>;
 }
 

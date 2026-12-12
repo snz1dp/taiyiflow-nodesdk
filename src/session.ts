@@ -5,6 +5,8 @@ import {
   LicenseError,
   LicenseExpiredError,
   ProtocolError,
+  RecoveryError,
+  ReportConflictError,
   SessionClosedError,
   SessionConflictError,
   StreamClosedError,
@@ -15,7 +17,11 @@ import {
 } from "./errors.js";
 import type { PermissionHook, SessionHook, StreamHook, ToolExecutionHook } from "./hooks.js";
 import type { Logger } from "./logger.js";
-import { ChatRequest, normalizeRelationSessions } from "./models/chat-request.js";
+import {
+  ChatRequest,
+  copyRequestOptions,
+  normalizeRelationSessions,
+} from "./models/chat-request.js";
 import {
   CloseCode,
   EventType,
@@ -24,8 +30,21 @@ import {
   type SessionState as SessionStateValue,
 } from "./models/constants.js";
 import { applyRequestDefaults } from "./models/request-defaults.js";
-import { RunContext } from "./models/run.js";
+import {
+  RunContext,
+  type AgentLoopControlResult,
+  type ResumableCheckpoint,
+  hasUncertainSideEffects,
+} from "./models/run.js";
 import { StreamEvent } from "./models/stream-event.js";
+import {
+  type OutboxEntry,
+  OutboxStatus,
+  OutboxType,
+  type PreparedToolResults,
+  entryId,
+} from "./tools/outbox.js";
+import { PlatformResultReconciler, ReconcileVerdict } from "./tools/reconciler.js";
 import { StreamIdleWatchdog, withIdleWatchdog } from "./watchdog.js";
 import type { TaiyiAgent } from "./agent.js";
 
@@ -39,14 +58,102 @@ export const EXECUTING_STATES: ReadonlySet<string> = new Set<string>([
   SessionState.RESTARTING,
 ]);
 
-const RESTART_STATES: ReadonlySet<string> = new Set<string>([
-  SessionState.IDLE,
+/** States an explicit `retry`/`repeat` may start a new run from. */
+const RETRY_STATES: ReadonlySet<string> = new Set<string>([
   SessionState.DONE,
-  SessionState.CANCELLED,
-  SessionState.INTERRUPTED,
   SessionState.ERROR,
+  SessionState.CANCELLED,
   SessionState.DISCONNECTED,
+  SessionState.INTERRUPTED,
 ]);
+
+/** States a fresh `chat` may start from. */
+const RESTART_STATES: ReadonlySet<string> = new Set<string>([SessionState.IDLE, ...RETRY_STATES]);
+
+const RECOVERABLE_STATES: ReadonlySet<string> = new Set<string>([
+  SessionState.PAUSED,
+  SessionState.SUSPENDED,
+  SessionState.DISCONNECTED,
+  SessionState.ERROR,
+]);
+
+const CHECKPOINT_RESUME_STATES: ReadonlySet<string> = new Set<string>([
+  SessionState.IDLE,
+  ...RECOVERABLE_STATES,
+]);
+
+const PAUSABLE_STATES: ReadonlySet<string> = new Set<string>([
+  SessionState.CONNECTING,
+  SessionState.STREAMING,
+  SessionState.TOOL_CALLING,
+]);
+
+const CANCELLABLE_STATES: ReadonlySet<string> = new Set<string>([
+  ...PAUSABLE_STATES,
+  SessionState.PAUSING,
+  SessionState.PAUSED,
+  SessionState.SUSPENDED,
+  SessionState.RESUMING,
+  SessionState.DISCONNECTED,
+  SessionState.RESTARTING,
+]);
+
+// Session `run_status` values read during recovery.
+const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set<string>([
+  "running",
+  "resuming",
+  "network_freezing",
+  "pause_requested",
+  "pausing",
+  "waiting",
+]);
+const COMPLETED_RUN_STATUSES: ReadonlySet<string> = new Set<string>([
+  "completed",
+  "complete",
+  "done",
+  "success",
+  "succeeded",
+]);
+const FAILED_RUN_STATUSES: ReadonlySet<string> = new Set<string>([
+  "failed",
+  "error",
+  "expired",
+  "producer_lost",
+]);
+
+/** Signals that a recovery path already settled the run; the producer must stop silently. */
+class RecoveryFinished extends Error {}
+
+const DEFAULT_LEASE_TTL_MS = 300_000;
+
+/** One owner per checkpoint key, owner-matched release, and takeover of expired leases. */
+export class ResumeLeaseRegistry {
+  private readonly leases = new Map<string, { owner: string; expiresAt: number }>();
+
+  constructor(private readonly defaultTtlMs: number = DEFAULT_LEASE_TTL_MS) {
+    if (!(defaultTtlMs > 0)) {
+      throw new RangeError("defaultTtlMs must be positive");
+    }
+  }
+
+  tryAcquire(key: string, owner: string, ttlMs?: number): boolean {
+    const now = performance.now();
+    const expiresAt = now + Math.max(1, ttlMs ?? this.defaultTtlMs);
+    const existing = this.leases.get(key);
+    if (existing && existing.expiresAt > now && existing.owner !== owner) {
+      return false;
+    }
+    this.leases.set(key, { owner, expiresAt });
+    return true;
+  }
+
+  release(key: string, owner: string): void {
+    const existing = this.leases.get(key);
+    if (existing?.owner === owner) {
+      this.leases.delete(key);
+    }
+  }
+}
 
 /** A tool event arriving in one of these states is observed but never executed. */
 const TOOL_SKIP_STATES: ReadonlySet<string> = new Set<string>([
@@ -291,9 +398,14 @@ export class AgentSession {
   private concurrencyPending = false;
   private suspensionObserved = false;
   // Recovery safety: a tool side effect was observed in this run, so an automatic restart
-  // must not replay it (enforced in Phase 5).
+  // must not replay it.
   private toolExecutionObservedValue = false;
   private terminalStreamError: Error | undefined;
+  private readonly pendingToolResults = new Map<string, Record<string, unknown>>();
+  private automaticRecoverySafe = true;
+  private activeResumeEntry: OutboxEntry | undefined;
+  private activeResumePersisted = false;
+  private resumeLease: { readonly key: string; readonly owner: string } | undefined;
 
   constructor(agent: TaiyiAgent, sessionId: string, hooks: SessionHooks = {}) {
     this.agent = agent;
@@ -368,11 +480,240 @@ export class AgentSession {
     // A fresh run has no upstream message, so message_id stays unset unless the caller references one.
     request.subscriptionId ||= randomUUID();
     this.context.begin(request);
+    this.resetExecutionTracking();
     return this.startStream(request, SessionState.CONNECTING, {
       notifyStart: true,
       concurrencyPending,
       signal: options.signal,
     });
+  }
+
+  /** Re-attaches to the active run; nothing is replayed and no new execution is created. */
+  attach(): SessionStream {
+    this.requireRecoverableState();
+    if (this.context.runId === undefined) {
+      throw new RecoveryError("No run is available to attach");
+    }
+    return this.startStream(this.buildAttachRequest(), SessionState.RESUMING, {
+      notifyStart: false,
+    });
+  }
+
+  /**
+   * Resumes the given checkpoint, or discovers one for this session. No new execution is
+   * created; a checkpoint waiting for external tool results cannot be resumed here.
+   */
+  async resume(checkpoint?: ResumableCheckpoint): Promise<SessionStream> {
+    const previous = checkpoint
+      ? this.requireCheckpointResumeState()
+      : this.requireRecoverableState();
+    const flowId = await this.agent.resolveFlowId();
+    if (!checkpoint) {
+      if (this.context.runId === undefined && this.context.checkpointId === undefined) {
+        throw new RecoveryError("No run or checkpoint is available to resume");
+      }
+      this.stateValue = SessionState.RESUMING;
+      try {
+        const checkpoints = await this.agent.execution.listResumable({
+          flowId,
+          sessionId: this.sessionIdValue,
+        });
+        checkpoint = this.selectCheckpoint(checkpoints);
+      } catch (error) {
+        this.stateValue = previous;
+        throw new RecoveryError("Unable to discover a resumable checkpoint", { cause: error });
+      }
+      if (!checkpoint) {
+        this.stateValue = previous;
+        throw new RecoveryError("No resumable checkpoint found");
+      }
+    }
+    this.validateCheckpoint(checkpoint);
+    try {
+      this.holdResumeLease(checkpoint.id);
+    } catch (error) {
+      this.stateValue = previous;
+      throw error;
+    }
+    try {
+      const generation = this.context.nextRecoveryGeneration();
+      this.context.updateCheckpoint(checkpoint, generation);
+      const request = this.buildResumeRequest(checkpoint, flowId);
+      return this.startStream(request, SessionState.RESUMING, {
+        notifyStart: false,
+        incrementGeneration: false,
+      });
+    } catch (error) {
+      this.releaseResumeLease();
+      throw error;
+    }
+  }
+
+  /**
+   * Resumes a stored checkpoint tool-results report without executing any tool. Resolves to
+   * `undefined` once the platform is found to already hold the results.
+   */
+  async recoverReport(entry: OutboxEntry): Promise<SessionStream | undefined> {
+    if (this.closed) {
+      throw new SessionClosedError("Session has been closed");
+    }
+    if (this.stateValue !== SessionState.IDLE) {
+      throw new SessionConflictError("Stored reports can only be recovered by an idle session");
+    }
+    const flowId = await this.agent.resolveFlowId();
+    if (
+      entry.type !== OutboxType.CHECKPOINT_TOOL_RESULTS ||
+      entry.status === OutboxStatus.DEAD_LETTER ||
+      entry.flowId !== flowId ||
+      entry.sessionId !== this.sessionIdValue ||
+      !entry.runId ||
+      !entry.checkpointId
+    ) {
+      throw new RecoveryError("Stored checkpoint report identity is invalid");
+    }
+    const generation = this.context.nextRecoveryGeneration();
+    if (!this.context.adoptExecution(entry.runId, undefined, generation)) {
+      throw new RecoveryError("Stored checkpoint report run is invalid");
+    }
+    this.stateValue = SessionState.RESUMING;
+    try {
+      const checkpoints = await this.agent.execution.listResumable({
+        flowId,
+        sessionId: this.sessionIdValue,
+      });
+      const checkpoint = checkpoints.find((item) => item.id === entry.checkpointId);
+      if (!checkpoint) {
+        const verdict = await new PlatformResultReconciler(
+          this.agent.toolCallRecords,
+          this.agent.suspendedTools,
+        ).classifyCheckpointPayload(entry.payload, flowId, this.sessionIdValue, entry.runId);
+        if (verdict !== ReconcileVerdict.UNKNOWN) {
+          this.agent.outbox.delete(entry.id);
+          this.stateValue = SessionState.DONE;
+          return undefined;
+        }
+        this.agent.outbox.markDeadLetter(entry.id, "checkpoint-not-resumable");
+        throw new RecoveryError(`Checkpoint is not resumable: ${entry.checkpointId}`);
+      }
+      const prepared = await this.agent.checkpointAdapter.reconcileWithRecords(
+        entry,
+        checkpoint,
+        flowId,
+        this.sessionIdValue,
+        this.agent.toolCallRecords,
+        this.agent.suspendedTools,
+      );
+      if (this.agent.outbox.find(entry.id) === undefined) {
+        this.stateValue = SessionState.DONE;
+        return undefined;
+      }
+      this.context.updateCheckpoint(checkpoint, generation);
+      this.holdResumeLease(checkpoint.id);
+      try {
+        const request = this.buildResumeRequest(checkpoint, flowId, prepared);
+        return this.startStream(request, SessionState.RESUMING, {
+          notifyStart: false,
+          incrementGeneration: false,
+        });
+      } catch (error) {
+        this.releaseResumeLease();
+        throw error;
+      }
+    } catch (error) {
+      if (!this.terminalNotified) {
+        this.stateValue = SessionState.ERROR;
+      }
+      throw error;
+    }
+  }
+
+  /** Starts a new run continuing the previous input; never replays the old run. */
+  retry(): SessionStream {
+    this.requireRestartState(RETRY_STATES);
+    const input = this.context.lastInputValue;
+    if (input === undefined) {
+      throw new RecoveryError("No previous input is available");
+    }
+    return this.startFromTemplate(this.context.persisted ? "请继续完成上面的任务" : input);
+  }
+
+  /** Starts a new run with the previous input; a paused or suspended run is cancelled first. */
+  async repeat(): Promise<SessionStream> {
+    const frozen =
+      this.stateValue === SessionState.PAUSED || this.stateValue === SessionState.SUSPENDED;
+    if (frozen) {
+      await this.cancel();
+    }
+    this.requireRestartState(RETRY_STATES);
+    const input = this.context.lastInputValue;
+    if (input === undefined) {
+      throw new RecoveryError("No previous input is available");
+    }
+    return this.startFromTemplate(input);
+  }
+
+  /** Asks the platform to pause the run and stops in-flight tools once it confirms the pause. */
+  async pause(): Promise<AgentLoopControlResult> {
+    const previous = this.stateValue;
+    if (!PAUSABLE_STATES.has(previous)) {
+      throw new SessionConflictError(`Session cannot be paused: ${previous}`);
+    }
+    this.stateValue = SessionState.PAUSING;
+    const generation = this.context.recoveryGeneration;
+    let result: AgentLoopControlResult;
+    try {
+      result = await this.agent.execution.pause(this.sessionIdValue, this.context.runId);
+    } catch (error) {
+      if (this.stateValue === SessionState.PAUSING) {
+        this.stateValue = previous;
+      }
+      throw error;
+    }
+    if (this.context.updateControl(result, generation) && result.status === "paused") {
+      // Unfinished calls are marked cancelled by the server at the pause checkpoint; in-flight
+      // tools must stop and their late results must not be reported.
+      this.toolCancellation.cancelled = true;
+      this.stopLocal(SessionState.PAUSED, "Paused");
+      await this.notifyStreamClose("Paused");
+    }
+    return result;
+  }
+
+  /** Asks the platform to cancel the run, then stops it locally. */
+  async cancel(): Promise<AgentLoopControlResult> {
+    this.toolCancellation.cancelled = true;
+    const current = this.stateValue;
+    if (!CANCELLABLE_STATES.has(current)) {
+      throw new SessionConflictError(`Session cannot be cancelled: ${current}`);
+    }
+    const result = await this.agent.execution.cancel(this.sessionIdValue, this.context.runId);
+    this.context.updateControl(result, this.context.recoveryGeneration);
+    this.stopLocal(SessionState.CANCELLED, "Cancelled by user");
+    await this.notifyInterrupt("Cancelled by user");
+    await this.notifyStreamClose("Cancelled by user");
+    return result;
+  }
+
+  /**
+   * Passively adopts a platform-confirmed waiting run after a restart. Requires a fresh
+   * session; no stream is opened and nothing is replayed, while `cancel()` still reaches the
+   * server.
+   */
+  attachWaiting(runId: string): this {
+    if (this.closed) {
+      throw new SessionClosedError("Session has been closed");
+    }
+    if (this.stateValue !== SessionState.IDLE) {
+      throw new SessionConflictError(
+        `Waiting adoption requires a fresh session: ${this.stateValue}`,
+      );
+    }
+    if (!this.context.adoptWaitingRun(runId)) {
+      throw new SessionConflictError("A run identity is already known; cannot adopt waiting run");
+    }
+    this.agent.sessions.register(this);
+    this.stateValue = SessionState.SUSPENDED;
+    return this;
   }
 
   /**
@@ -439,38 +780,74 @@ export class AgentSession {
 
   /** Internal: drives one run and feeds the session queue; never rejects. */
   async produce(stream: SessionStream): Promise<void> {
+    let request = this.context.lastRequest;
     try {
-      const request = this.context.lastRequest;
       if (!request) {
         throw new ProtocolError("Session request has not been initialized");
       }
       if (this.concurrencyPending) {
         await this.agent.recheckExecutionConcurrency(this);
       }
-      await this.agent.prepareToolSupply(this, request);
       if (stream.notifyStart) {
         await this.notifyStart();
       }
-      const abort = this.runAbort;
-      const signal = abort.signal;
+      const runAbort = this.runAbort;
       while (this.stream === stream && !this.terminalNotified) {
         let serverClosed = false;
+        // One controller per connection: recovery replaces the connection, not the run.
+        const connection = new AbortController();
+        const onRunAbort = (): void => connection.abort(runAbort.signal.reason);
+        runAbort.signal.addEventListener("abort", onRunAbort, { once: true });
+        if (runAbort.signal.aborted) {
+          onRunAbort();
+        }
+        let establish: NodeJS.Timeout | undefined;
+        let establishError: Error | undefined;
         try {
+          // Prepared per connection: a restart after execution loss re-derives its tool supply.
+          await this.agent.prepareToolSupply(this, request);
+          if (request.executionMode === "attach") {
+            await this.agent.toolReporter.flushNow();
+            this.pruneAcknowledgedResults();
+          }
           const watchdog = this.agent.newStreamWatchdog();
-          const events = await this.agent.openStream(request, signal);
+          const establishTimeoutMs = this.agent.options.resumeEstablishTimeoutMs;
+          if (
+            (request.executionMode === "resume" || request.executionMode === "attach") &&
+            establishTimeoutMs > 0
+          ) {
+            establish = setTimeout(() => {
+              establishError = new RecoveryError(
+                `Resume stream establishment timed out after ${establishTimeoutMs / 1000}s`,
+              );
+              connection.abort(establishError);
+            }, establishTimeoutMs);
+          }
+          const events = await this.agent.openStream(request, connection.signal);
           this.stateValue = SessionState.STREAMING;
-          for await (const event of withIdleWatchdog(events, watchdog, abort)) {
+          for await (const event of withIdleWatchdog(events, watchdog, connection)) {
             if (this.stream !== stream || this.terminalNotified) {
               return;
             }
+            clearTimeout(establish);
+            establish = undefined;
+            this.renewResumeLease();
+            this.acknowledgeResumeSubmission();
             this.context.update(event);
             await this.notifyStreamEvent(event);
             if (event.isUserPauseCheckpoint) {
-              // The server marks unfinished calls cancelled at the pause checkpoint; without
-              // this branch the run would be misread as DONE.
+              if (this.state !== SessionState.PAUSING) {
+                // The server marks unfinished calls cancelled at the pause checkpoint; without
+                // this branch the run would be misread as DONE.
+                this.toolCancellation.cancelled = true;
+                await this.events.putEvent(event);
+                await this.finish(SessionState.PAUSED, "Execution requires user resume");
+                return;
+              }
+              // A locally requested pause landed: the checkpoint confirms it.
               this.toolCancellation.cancelled = true;
               await this.events.putEvent(event);
-              await this.finish(SessionState.PAUSED, "Execution requires user resume");
+              await this.finish(SessionState.PAUSED, "Paused");
               return;
             }
             if (event.isToolSuspendCheckpoint) {
@@ -506,6 +883,9 @@ export class AgentSession {
           if (this.stream !== stream || this.terminalNotified) {
             return;
           }
+          if (establishError !== undefined) {
+            throw establishError;
+          }
           // Tool dispatch runs concurrently; in-flight dispatches finish their REST report
           // before a terminal transition would cancel them.
           await this.settleToolTasks();
@@ -520,37 +900,86 @@ export class AgentSession {
             return;
           }
           if (serverClosed) {
-            if (this.suspensionObserved) {
+            if (this.state === SessionState.PAUSING) {
+              // The pause was accepted; its checkpoint event may have been lost, and this close
+              // is the confirmation of the persisted pause.
+              this.toolCancellation.cancelled = true;
+              await this.finish(SessionState.PAUSED, "Paused");
+            } else if (this.suspensionObserved) {
               await this.finish(
                 SessionState.SUSPENDED,
                 "Execution is waiting for external tool results",
               );
+            } else if (request.executionMode === "attach" && this.context.isSnapshotResumable) {
+              // The run is frozen at a ready checkpoint and has not continued: only an explicit
+              // resume(checkpoint) drives it forward, so this is not a DONE.
+              request = await this.disconnected(stream, "attach-snapshot-resumable");
+              continue;
             } else if (freezeOutranksClose) {
-              await this.disconnected("network-freeze");
+              // AUTO recovery resumes from the checkpoint without replaying the start.
+              request = await this.disconnected(stream, "network-freeze");
+              continue;
             } else {
               await this.finish(SessionState.DONE, "Execution completed");
             }
             return;
           }
-          await this.disconnected("Stream ended before the server close event");
+          // EOF without a server close.
+          request = await this.disconnected(stream, "Stream ended before the server close event");
         } catch (error) {
-          if (this.stream !== stream || this.terminalNotified) {
+          if (error instanceof RecoveryFinished || this.stream !== stream) {
             return;
           }
-          if (error instanceof StreamClosedError && error.code === CloseCode.SERVICE_RESTART) {
+          if (this.terminalNotified) {
+            return;
+          }
+          const failure =
+            establishError !== undefined && !runAbort.signal.aborted ? establishError : error;
+          this.failResumeSubmission(failure);
+          const manual = this.agent.options.recoveryPolicy === RecoveryPolicy.MANUAL;
+          if (
+            failure instanceof StreamClosedError &&
+            failure.code === CloseCode.SERVICE_RESTART &&
+            manual
+          ) {
             // The server is draining for a restart: a recoverable disconnect, never a failure.
-            await this.disconnected(error.message);
+            await this.disconnected(stream, failure.message);
             return;
           }
-          await this.fail(error);
-          return;
+          if (this.nonrecoverable(failure) || manual) {
+            await this.fail(failure);
+            return;
+          }
+          await this.notifyStreamError(failure);
+          request = await this.recover(stream, failure);
+        } finally {
+          clearTimeout(establish);
+          runAbort.signal.removeEventListener("abort", onRunAbort);
         }
       }
     } catch (error) {
+      if (error instanceof RecoveryFinished) {
+        return;
+      }
       if (!this.terminalNotified) {
         await this.fail(error);
       }
     }
+  }
+
+  /** Internal: a tool result awaits its platform acknowledgement until its report settles. */
+  notePendingResult(callId: string, payload: Record<string, unknown>): void {
+    this.pendingToolResults.set(callId, payload);
+  }
+
+  /** Internal: the report reached a terminal state, so the result no longer needs a resume. */
+  settlePendingResult(callId: string): void {
+    this.pendingToolResults.delete(callId);
+  }
+
+  /** Internal: a tool result could not be persisted, so automatic recovery must not continue. */
+  markRecoveryUnsafe(): void {
+    this.automaticRecoverySafe = false;
   }
 
   /** Internal: the session manager re-keys the session when the platform assigns its own id. */
@@ -576,24 +1005,30 @@ export class AgentSession {
     state: SessionStateValue,
     init: {
       readonly notifyStart: boolean;
-      readonly concurrencyPending: boolean;
+      readonly concurrencyPending?: boolean;
       readonly signal?: AbortSignal;
+      readonly incrementGeneration?: boolean;
     },
   ): SessionStream {
     if (this.closed) {
       throw new SessionClosedError("Session has been closed");
     }
     this.agent.sessions.register(this);
-    this.context.nextRecoveryGeneration();
+    if (init.incrementGeneration !== false) {
+      this.context.nextRecoveryGeneration();
+    }
     this.context.lastRequest = structuredClone(request);
     this.stateValue = state;
-    this.concurrencyPending = init.concurrencyPending;
+    this.concurrencyPending = init.concurrencyPending ?? false;
     this.toolCancellation = { cancelled: false };
     this.events = new SessionEventQueue(this.agent.eventQueueSize, this.agent.logger);
     this.terminalNotified = false;
     this.terminalStreamError = undefined;
     this.suspensionObserved = false;
-    this.toolExecutionObservedValue = false;
+    // A resume supersedes the attach snapshot; its terminal close is then authoritative.
+    if (request.executionMode === "resume") {
+      this.context.consumeSnapshot();
+    }
     this.runAbort.abort();
     this.runAbort = new AbortController();
     this.toolAbort.abort();
@@ -608,13 +1043,470 @@ export class AgentSession {
     return stream;
   }
 
-  private requireRestartState(): void {
+  private requireRestartState(allowed: ReadonlySet<string> = RESTART_STATES): void {
     if (this.closed) {
       throw new SessionClosedError("Session has been closed");
     }
-    if (!RESTART_STATES.has(this.stateValue)) {
+    if (!allowed.has(this.stateValue)) {
       throw new SessionConflictError(`Session cannot start a new run: ${this.stateValue}`);
     }
+  }
+
+  private requireRecoverableState(): SessionStateValue {
+    if (this.closed) {
+      throw new SessionClosedError("Session has been closed");
+    }
+    if (!RECOVERABLE_STATES.has(this.stateValue)) {
+      throw new SessionConflictError(`Session cannot be recovered: ${this.stateValue}`);
+    }
+    return this.stateValue;
+  }
+
+  private requireCheckpointResumeState(): SessionStateValue {
+    if (this.closed) {
+      throw new SessionClosedError("Session has been closed");
+    }
+    if (!CHECKPOINT_RESUME_STATES.has(this.stateValue)) {
+      throw new SessionConflictError(`Session cannot be recovered: ${this.stateValue}`);
+    }
+    return this.stateValue;
+  }
+
+  private resetExecutionTracking(): void {
+    this.pendingToolResults.clear();
+    this.toolExecutionObservedValue = false;
+    this.automaticRecoverySafe = true;
+    this.activeResumeEntry = undefined;
+    this.activeResumePersisted = false;
+    this.suspensionObserved = false;
+  }
+
+  private startFromTemplate(input: string): SessionStream {
+    const request = this.templateRequest(input);
+    this.context.begin(request);
+    this.resetExecutionTracking();
+    return this.startStream(request, SessionState.CONNECTING, { notifyStart: true });
+  }
+
+  /** A fresh-run request (retry/repeat/safe restart) replaying the previous run's options. */
+  private templateRequest(input: string): ChatRequest {
+    const context = this.context;
+    const request = ChatRequest.fromWire(
+      ChatRequest.toWire({
+        inputValue: input,
+        tweaks: { ...context.lastTweaks },
+        requestType: context.requestType,
+        clientMcpServers: structuredClone(context.clientMcpServers),
+        requestedSkillNames: [...context.requestedSkillNames],
+        clientSkillPackages: structuredClone(context.clientSkillPackages),
+        runId: randomUUID(),
+        executionMode: "start",
+        // A fresh run has no upstream message, so message_id stays unset.
+        subscriptionId: randomUUID(),
+        files: [...context.lastInputFiles],
+      }),
+    );
+    if (context.optionsSnapshot) {
+      copyRequestOptions(request, context.optionsSnapshot);
+    }
+    applyRequestDefaults(this.agent.requestDefaults, request);
+    const customized = this.applyFlowAdapter(request);
+    this.applyIdentity(customized);
+    customized.sessionId = this.sessionIdValue;
+    return customized;
+  }
+
+  private buildAttachRequest(executionAttemptId?: string): ChatRequest {
+    this.activeResumeEntry = undefined;
+    const request = this.recoveryRequest("attach");
+    request.executionAttemptId = executionAttemptId || this.context.executionAttemptId;
+    request.afterEventId = this.context.afterEventId;
+    request.subscriptionId = randomUUID();
+    return request;
+  }
+
+  private buildResumeRequest(
+    checkpoint: ResumableCheckpoint,
+    flowId: string,
+    prepared?: PreparedToolResults,
+  ): ChatRequest {
+    const request = this.recoveryRequest("resume");
+    request.checkpointId = checkpoint.id;
+    request.checkpointVersion = checkpoint.version;
+    let results = prepared;
+    if (!results) {
+      const adapter = this.agent.checkpointAdapter;
+      const pending = Object.fromEntries(this.pendingToolResults);
+      try {
+        results = adapter.prepare(checkpoint, flowId, this.sessionIdValue, pending);
+        this.activeResumePersisted = true;
+      } catch (error) {
+        if (error instanceof ReportConflictError) {
+          this.activeResumeEntry = undefined;
+          throw error;
+        }
+        results = adapter.direct(checkpoint, flowId, this.sessionIdValue, pending);
+        this.activeResumePersisted = false;
+        this.agent.logger.error(
+          `Unable to persist checkpoint tool results for session ${this.sessionIdValue}`,
+        );
+      }
+    } else {
+      this.activeResumePersisted = true;
+    }
+    this.activeResumeEntry = results.entry;
+    if (results.toolResults.length > 0) {
+      request.toolResults = results.toolResults.map((item) => ({ ...item }));
+      request.submissionId = results.entry?.submissionId;
+    }
+    request.subscriptionId = randomUUID();
+    return request;
+  }
+
+  /** An attach/resume request carries the run identity and tool supply, never an input. */
+  private recoveryRequest(mode: "attach" | "resume"): ChatRequest {
+    const context = this.context;
+    const request = ChatRequest.fromWire(
+      ChatRequest.toWire({ inputValue: "", runId: context.runId, executionMode: mode }),
+    );
+    request.sessionId = this.sessionIdValue;
+    this.applyIdentity(request);
+    request.availableTools = structuredClone(context.availableTools);
+    request.clientMcpServers = structuredClone(context.clientMcpServers);
+    request.clientSkillPackages = structuredClone(context.clientSkillPackages);
+    request.requestedSkillNames = [...context.requestedSkillNames];
+    return request;
+  }
+
+  /**
+   * The lease spans the whole resumed execution: a concurrent resume of the same checkpoint
+   * fails while the first one is still streaming.
+   */
+  private holdResumeLease(checkpointId: string): void {
+    const key = `${this.sessionIdValue}/${checkpointId}`;
+    const owner = randomUUID();
+    if (!this.agent.sessions.resumeLeases.tryAcquire(key, owner)) {
+      throw new SessionConflictError(`Resume lease is already held for checkpoint ${checkpointId}`);
+    }
+    this.releaseResumeLease();
+    this.resumeLease = { key, owner };
+  }
+
+  private releaseResumeLease(): void {
+    const lease = this.resumeLease;
+    if (lease) {
+      this.agent.sessions.resumeLeases.release(lease.key, lease.owner);
+      this.resumeLease = undefined;
+    }
+  }
+
+  private renewResumeLease(): void {
+    const lease = this.resumeLease;
+    if (lease) {
+      this.agent.sessions.resumeLeases.tryAcquire(lease.key, lease.owner);
+    }
+  }
+
+  private selectCheckpoint(
+    checkpoints: readonly ResumableCheckpoint[],
+  ): ResumableCheckpoint | undefined {
+    const context = this.context;
+    if (context.checkpointId !== undefined) {
+      return checkpoints.find((item) => item.id === context.checkpointId);
+    }
+    if (context.runId !== undefined) {
+      return checkpoints.find((item) => item.runId === context.runId);
+    }
+    return checkpoints.length === 1 ? checkpoints[0] : undefined;
+  }
+
+  private validateCheckpoint(checkpoint: ResumableCheckpoint): void {
+    if (!checkpoint.id || !checkpoint.runId) {
+      throw new RecoveryError("Checkpoint id and run id are required");
+    }
+    if (checkpoint.sessionId && checkpoint.sessionId !== this.sessionIdValue) {
+      throw new RecoveryError("Checkpoint belongs to another session");
+    }
+    if (this.context.runId && checkpoint.runId !== this.context.runId) {
+      throw new RecoveryError("Checkpoint belongs to another run");
+    }
+    if (checkpoint.status === "waiting") {
+      // The platform drives the resume once the external tool results are complete.
+      throw new RecoveryError("Checkpoint is waiting for external tool results");
+    }
+  }
+
+  /** Attach drops results the platform already holds; the rest stay queued for the next resume. */
+  private pruneAcknowledgedResults(): void {
+    for (const [callId, payload] of [...this.pendingToolResults]) {
+      const runId = payload["run_id"];
+      if (typeof runId !== "string") {
+        continue;
+      }
+      if (
+        this.agent.outbox.find(entryId(OutboxType.CLIENT_TOOL_RESULT, `${runId}\0${callId}`)) ===
+        undefined
+      ) {
+        this.pendingToolResults.delete(callId);
+      }
+    }
+  }
+
+  /** The first event of the resumed stream proves the platform accepted the submission. */
+  private acknowledgeResumeSubmission(): void {
+    const entry = this.activeResumeEntry;
+    if (!entry) {
+      return;
+    }
+    this.activeResumeEntry = undefined;
+    if (this.activeResumePersisted) {
+      try {
+        this.agent.checkpointAdapter.accepted(entry);
+      } catch (error) {
+        this.agent.logger.error("Unable to clean acknowledged checkpoint submission", {
+          error: redact(String(error)),
+        });
+      }
+    }
+  }
+
+  private failResumeSubmission(error: unknown): void {
+    const entry = this.activeResumeEntry;
+    if (!entry) {
+      return;
+    }
+    this.activeResumeEntry = undefined;
+    if (!this.activeResumePersisted) {
+      this.automaticRecoverySafe = false;
+      this.agent.logger.error("Unpersisted checkpoint tool results could not be acknowledged");
+      return;
+    }
+    try {
+      this.agent.checkpointAdapter.failed(entry, error);
+    } catch (failure) {
+      this.agent.logger.error("Unable to update checkpoint submission", {
+        error: redact(String(failure)),
+      });
+    }
+  }
+
+  private nonrecoverable(error: unknown): boolean {
+    if (
+      error instanceof ProtocolError ||
+      error instanceof ReportConflictError ||
+      error instanceof SessionConflictError ||
+      error instanceof LicenseError
+    ) {
+      return true;
+    }
+    // 4003 covers permission/quota/license/model-key entry refusal; none is safe to auto-retry.
+    if (error instanceof StreamClosedError && error.code === 4003) {
+      return true;
+    }
+    return error instanceof ApiError && [400, 401, 402, 403, 404, 422].includes(error.status);
+  }
+
+  /** A 503 server_draining detail carries a retry_after floor for the bounded backoff. */
+  private noteDrainingRetryAfter(error: unknown): void {
+    if (error instanceof ApiError && error.status === 503 && isRecord(error.detail)) {
+      const value = error.detail["retry_after"];
+      if (typeof value === "number" && Number.isInteger(value)) {
+        this.context.noteRetryAfterHint(value);
+      }
+    }
+  }
+
+  private async disconnected(
+    stream: SessionStream,
+    reason: string,
+    cause?: unknown,
+  ): Promise<ChatRequest> {
+    if (this.activeResumeEntry) {
+      this.failResumeSubmission(new RecoveryError("resume-stream-ended-before-acknowledgement"));
+    }
+    this.stateValue = SessionState.DISCONNECTED;
+    // One freeze fact drives exactly one disconnect settlement.
+    this.context.consumeNetworkFreeze();
+    this.releaseResumeLease();
+    await this.notifyStreamClose(reason);
+    if (this.agent.options.recoveryPolicy === RecoveryPolicy.MANUAL) {
+      await this.finish(SessionState.DISCONNECTED, reason);
+      throw new RecoveryFinished();
+    }
+    if (!this.automaticRecoverySafe) {
+      await this.fail(new RecoveryError("Automatic recovery is unsafe after report failure"));
+      throw new RecoveryFinished();
+    }
+    return this.recover(stream, cause);
+  }
+
+  /**
+   * Bounded reconciliation with the platform: resume a usable checkpoint, attach to a still
+   * active run, settle a run that ended on the server, or restart only after an explicit
+   * execution loss. An unknown state is never treated as safe to replay.
+   */
+  private async recover(stream: SessionStream, disconnectCause: unknown): Promise<ChatRequest> {
+    this.stateValue = SessionState.DISCONNECTED;
+    this.context.consumeNetworkFreeze();
+    this.noteDrainingRetryAfter(disconnectCause);
+    this.releaseResumeLease();
+    let lastError: unknown = disconnectCause;
+    const { recoveryMaxAttempts, recoveryMinBackoffMs, recoveryMaxBackoffMs } = this.agent.options;
+    for (let attempt = 1; attempt <= recoveryMaxAttempts; attempt += 1) {
+      let backoffMs = Math.min(recoveryMaxBackoffMs, recoveryMinBackoffMs * 2 ** (attempt - 1));
+      const hint = this.context.retryAfterHintSeconds;
+      if (hint !== undefined) {
+        backoffMs = Math.max(backoffMs, Math.min(recoveryMaxBackoffMs, hint * 1000));
+      }
+      if (backoffMs > 0) {
+        await sleepInterruptible(backoffMs, this.runAbort.signal);
+      }
+      if (this.stream !== stream || this.terminalNotified) {
+        throw new RecoveryFinished();
+      }
+      try {
+        await this.agent.protocol.refresh();
+        const flowId = await this.agent.resolveFlowId();
+        const checkpoints = await this.agent.execution.listResumable({
+          flowId,
+          sessionId: this.sessionIdValue,
+        });
+        const checkpoint = this.selectCheckpoint(checkpoints);
+        const session = await this.agent.sessionStatus(this.sessionIdValue);
+        const generation = this.context.recoveryGeneration;
+        if (this.stream !== stream || this.terminalNotified) {
+          throw new RecoveryFinished();
+        }
+        if (checkpoint && usableCheckpoint(checkpoint)) {
+          this.context.updateCheckpoint(checkpoint, generation);
+          if (checkpoint.requiresUserResume) {
+            await this.finish(SessionState.PAUSED, "Execution requires user resume");
+            throw new RecoveryFinished();
+          }
+          try {
+            this.holdResumeLease(checkpoint.id);
+          } catch (error) {
+            // Another recovery path owns this checkpoint: back off and retry.
+            lastError = error;
+            continue;
+          }
+          try {
+            return this.buildResumeRequest(checkpoint, flowId);
+          } catch (error) {
+            this.releaseResumeLease();
+            throw error;
+          }
+        }
+        const runStatus = textOf(session, "run_status");
+        if (runStatus === "waiting" || checkpoint?.status === "waiting") {
+          // Waiting is not execution loss and never a safe start.
+          await this.finish(
+            SessionState.SUSPENDED,
+            "Execution is waiting for external tool results",
+          );
+          throw new RecoveryFinished();
+        }
+        if (
+          this.context.runId === undefined &&
+          session &&
+          (session["executing"] === true ||
+            (runStatus !== undefined && ACTIVE_RUN_STATUSES.has(runStatus)))
+        ) {
+          this.context.adoptExecution(
+            textOf(session, "executing_run_id"),
+            textOf(session, "execution_attempt_id"),
+            generation,
+          );
+        }
+        if (this.originalRunActive(session)) {
+          return this.buildAttachRequest(textOf(session, "execution_attempt_id"));
+        }
+        if (runStatus !== undefined && COMPLETED_RUN_STATUSES.has(runStatus)) {
+          await this.finish(SessionState.DONE, "Run completed on server");
+          throw new RecoveryFinished();
+        }
+        if (runStatus === "cancelled" || runStatus === "cancel_requested") {
+          this.stopLocal(SessionState.CANCELLED, "Cancelled on server");
+          await this.notifyInterrupt("Cancelled on server");
+          await this.notifyStreamClose("Cancelled on server");
+          throw new RecoveryFinished();
+        }
+        const checkpointLost = checkpoint?.status === "expired";
+        const executionLost =
+          session === undefined ||
+          (runStatus !== undefined && FAILED_RUN_STATUSES.has(runStatus)) ||
+          checkpointLost;
+        if (executionLost && this.canRestart(checkpoint)) {
+          return this.restartAfterExecutionLoss(session === undefined);
+        }
+        if (executionLost) {
+          throw new RecoveryError("Server execution is no longer safely recoverable");
+        }
+        lastError = new RecoveryError(
+          `Server execution state is not yet recoverable: ${runStatus ?? "unknown"}`,
+        );
+      } catch (error) {
+        if (error instanceof RecoveryFinished) {
+          throw error;
+        }
+        if (this.nonrecoverable(error)) {
+          await this.fail(error);
+          throw new RecoveryFinished();
+        }
+        lastError = error;
+        this.noteDrainingRetryAfter(error);
+      }
+    }
+    await this.fail(new RecoveryError("Recovery attempts exhausted", { cause: lastError }));
+    throw new RecoveryFinished();
+  }
+
+  private async restartAfterExecutionLoss(sessionMissing: boolean): Promise<ChatRequest> {
+    this.releaseResumeLease();
+    if (sessionMissing) {
+      const resolvedId = await this.agent.newSessionId();
+      this.agent.sessions.updateId(this.sessionIdValue, resolvedId, this);
+    }
+    const input = this.context.lastInputValue;
+    if (input === undefined) {
+      throw new RecoveryError("No previous input is available for safe restart");
+    }
+    const request = this.templateRequest(input);
+    this.context.begin(request);
+    this.pendingToolResults.clear();
+    this.activeResumeEntry = undefined;
+    this.stateValue = SessionState.RESTARTING;
+    return request;
+  }
+
+  private originalRunActive(session: Record<string, unknown> | undefined): boolean {
+    if (!session || this.context.runId === undefined) {
+      return false;
+    }
+    if (textOf(session, "executing_run_id") !== this.context.runId) {
+      return false;
+    }
+    const runStatus = textOf(session, "run_status");
+    return (
+      session["executing"] === true ||
+      (runStatus !== undefined && ACTIVE_RUN_STATUSES.has(runStatus))
+    );
+  }
+
+  /** A restart is safe only when no tool ran and the checkpoint holds no uncertain side effect. */
+  private canRestart(checkpoint: ResumableCheckpoint | undefined): boolean {
+    if (
+      !this.agent.options.autoRestartOnExecutionLoss ||
+      this.context.lastInputValue === undefined ||
+      this.toolExecutionObservedValue ||
+      !this.automaticRecoverySafe
+    ) {
+      return false;
+    }
+    return (
+      checkpoint === undefined ||
+      (checkpoint.waitingCallIds.length === 0 && !hasUncertainSideEffects(checkpoint))
+    );
   }
 
   private applyFlowAdapter(request: ChatRequest): ChatRequest {
@@ -640,19 +1532,6 @@ export class AgentSession {
     if (!request.clientType?.trim()) {
       request.clientType = this.agent.options.clientType;
     }
-  }
-
-  private async disconnected(reason: string): Promise<void> {
-    if (this.agent.options.recoveryPolicy === RecoveryPolicy.AUTO) {
-      this.agent.logger.warn(
-        "Automatic recovery is not available yet; the session settled as disconnected",
-        { sessionId: this.sessionIdValue },
-      );
-    }
-    this.stateValue = SessionState.DISCONNECTED;
-    this.context.consumeNetworkFreeze();
-    await this.notifyStreamClose(reason);
-    await this.finish(SessionState.DISCONNECTED, reason);
   }
 
   /** Internal: marks the tool call observed before any concurrent work can run. */
@@ -715,6 +1594,7 @@ export class AgentSession {
   }
 
   private stopLocal(state: SessionStateValue, reason: string): void {
+    this.releaseResumeLease();
     this.terminalNotified = true;
     this.agent.tools.approvals.denyAll(reason, this.sessionIdValue);
     this.cancelToolDispatch();
@@ -727,6 +1607,7 @@ export class AgentSession {
   }
 
   private async finish(state: SessionStateValue, reason: string): Promise<void> {
+    this.releaseResumeLease();
     this.terminalNotified = true;
     this.stateValue = state;
     if (state !== SessionState.PAUSED && state !== SessionState.SUSPENDED) {
@@ -740,6 +1621,7 @@ export class AgentSession {
 
   private async fail(error: unknown): Promise<void> {
     const failure = asLicenseError(error);
+    this.releaseResumeLease();
     this.terminalNotified = true;
     this.stateValue = SessionState.ERROR;
     this.agent.tools.approvals.denyAll("Session execution failed", this.sessionIdValue);
@@ -844,6 +1726,8 @@ export class AgentSession {
 
 export class SessionManager {
   private readonly sessionsById = new Map<string, AgentSession>();
+  /** In-process resume leases: one owner per session/checkpoint key. */
+  readonly resumeLeases = new ResumeLeaseRegistry();
 
   constructor(
     private readonly agent: TaiyiAgent,
@@ -922,6 +1806,43 @@ export class SessionManager {
     }
     return count;
   }
+}
+
+function usableCheckpoint(checkpoint: ResumableCheckpoint | undefined): boolean {
+  // The platform only lists paused/ready checkpoints as resumable; waiting never is.
+  return (
+    checkpoint !== undefined && (checkpoint.status === "ready" || checkpoint.status === "paused")
+  );
+}
+
+function textOf(
+  value: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): string | undefined {
+  const item = value?.[key];
+  return typeof item === "string" && item.trim() ? item : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A recovery backoff that ends early once the run is interrupted. */
+function sleepInterruptible(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function asLicenseError(error: unknown): unknown {
