@@ -1,0 +1,238 @@
+import { ApprovalTimeoutError, redact } from "../errors.js";
+import {
+  PermissionDecision,
+  decidePermission,
+  isMutatingTool,
+  type PermissionDecision as PermissionDecisionValue,
+  type PermissionHook,
+  type PermissionPolicy,
+  type PermissionResult,
+  type ToolExecutionHook,
+} from "../hooks.js";
+import { type ToolCall, ToolResult } from "../models/tool.js";
+import { PluginManager, type ToolExecutionContext } from "../plugins/manager.js";
+import { ApprovalBroker, type Approval } from "./approval.js";
+
+export interface DispatcherInit {
+  readonly permissionPolicy?: PermissionPolicy;
+  /** Decides before the per-call permission hooks; the default policy applies only without it. */
+  readonly permissionHook?: PermissionHook;
+  readonly permissionTimeoutMs?: number;
+  readonly approvalBroker?: ApprovalBroker;
+}
+
+export interface DispatchOptions {
+  readonly toolHooks?: readonly ToolExecutionHook[];
+  readonly permissionHooks?: readonly PermissionHook[];
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Fixed chain: capability and request-mode gate -> permission -> before -> takeover or plugin
+ * -> after. The result is always reported; the caller owns the REST report.
+ */
+export class ToolDispatcher {
+  readonly approvals: ApprovalBroker;
+
+  constructor(
+    readonly plugins: PluginManager,
+    private readonly init: DispatcherInit = {},
+  ) {
+    const timeout = init.permissionTimeoutMs ?? 300_000;
+    if (timeout < 0) {
+      throw new RangeError("permission_timeout must be non-negative");
+    }
+    this.approvals = init.approvalBroker ?? new ApprovalBroker();
+  }
+
+  get permissionTimeoutMs(): number {
+    return this.init.permissionTimeoutMs ?? 300_000;
+  }
+
+  async dispatch(
+    context: ToolExecutionContext,
+    call: ToolCall,
+    options: DispatchOptions = {},
+  ): Promise<ToolResult> {
+    const toolHooks = options.toolHooks ?? [];
+    const permissionHooks = options.permissionHooks ?? [];
+    if (context.allowedTools && !capabilityAllows(context.allowedTools, call.name)) {
+      return ToolResult.fail(call.id, "Tool is not present in the capability snapshot");
+    }
+    if (
+      (context.requestMode === "ask" || context.requestMode === "plan") &&
+      isMutatingTool(call.name)
+    ) {
+      return ToolResult.fail(call.id, `Mutating tools are disabled in ${context.requestMode} mode`);
+    }
+
+    const permission = await this.checkPermission(
+      context.sessionId,
+      call,
+      permissionHooks,
+      options.signal,
+    );
+    if (permission.decision === PermissionDecision.DENY) {
+      return ToolResult.fail(call.id, permission.reason ?? "Permission denied");
+    }
+
+    let current = call;
+    for (const hook of toolHooks) {
+      if (!hook.before) {
+        continue;
+      }
+      let modified: ToolCall | undefined;
+      try {
+        modified = await hook.before(context.sessionId, current);
+      } catch (error) {
+        return ToolResult.fail(call.id, `Before hook failed: ${redact(error)}`);
+      }
+      if (modified === undefined) {
+        return ToolResult.fail(call.id, "Tool call cancelled by before hook");
+      }
+      current = modified;
+    }
+
+    let result: ToolResult | undefined;
+    for (const hook of toolHooks) {
+      try {
+        result = await hook.takeover?.(context.sessionId, current);
+      } catch (error) {
+        return ToolResult.fail(call.id, `Takeover hook failed: ${redact(error)}`);
+      }
+      if (result !== undefined) {
+        break;
+      }
+    }
+    let executed: ToolResult = result ?? (await this.plugins.execute(context, current));
+
+    for (const hook of toolHooks) {
+      try {
+        const modified = await hook.after?.(context.sessionId, current, executed);
+        if (modified !== undefined) {
+          executed = modified;
+        }
+      } catch {
+        // An observer must not turn a finished tool call into a failure.
+      }
+    }
+    return executed;
+  }
+
+  private async checkPermission(
+    sessionId: string,
+    call: ToolCall,
+    hooks: readonly PermissionHook[],
+    signal: AbortSignal | undefined,
+  ): Promise<Approval> {
+    const timeoutMs = this.permissionTimeoutMs;
+    if (!this.init.permissionHook) {
+      const approval = await this.applyDecision(
+        sessionId,
+        call,
+        { decision: policyDecision(this.init.permissionPolicy ?? "confirm", call.name) },
+        signal,
+      );
+      if (approval.decision === PermissionDecision.DENY) {
+        return approval;
+      }
+    }
+    const all = this.init.permissionHook ? [this.init.permissionHook, ...hooks] : hooks;
+    for (const hook of all) {
+      let decision: PermissionResult;
+      try {
+        decision = normalizeDecision(
+          await withinTimeout(Promise.resolve(hook.onPermission(sessionId, call)), timeoutMs),
+        );
+      } catch (error) {
+        if (signal?.aborted) {
+          throw error;
+        }
+        return {
+          decision: PermissionDecision.DENY,
+          reason: isTimeout(error)
+            ? confirmationTimeoutMessage(call.name, timeoutMs)
+            : `Permission check failed: ${redact(error)}`,
+        };
+      }
+      const approval = await this.applyDecision(sessionId, call, decision, signal);
+      if (approval.decision === PermissionDecision.DENY) {
+        return approval;
+      }
+    }
+    return { decision: PermissionDecision.ALLOW };
+  }
+
+  private async applyDecision(
+    sessionId: string,
+    call: ToolCall,
+    decision: PermissionResult,
+    signal: AbortSignal | undefined,
+  ): Promise<Approval> {
+    if (decision.decision === PermissionDecision.DENY) {
+      return {
+        decision: PermissionDecision.DENY,
+        reason: decision.reason ?? "Permission denied by hook",
+      };
+    }
+    if (decision.decision === PermissionDecision.ALLOW) {
+      return { decision: PermissionDecision.ALLOW };
+    }
+    try {
+      return await this.approvals.waitFor(sessionId, call.id, this.permissionTimeoutMs, { signal });
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      return {
+        decision: PermissionDecision.DENY,
+        reason:
+          isTimeout(error) || error instanceof ApprovalTimeoutError
+            ? confirmationTimeoutMessage(call.name, this.permissionTimeoutMs)
+            : redact(error),
+      };
+    }
+  }
+}
+
+function policyDecision(policy: PermissionPolicy, toolName: string): PermissionDecisionValue {
+  return decidePermission(policy, toolName);
+}
+
+function normalizeDecision(
+  value: Awaited<ReturnType<PermissionHook["onPermission"]>>,
+): PermissionResult {
+  return typeof value === "string" ? { decision: value } : value;
+}
+
+class PermissionTimeout extends Error {}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof PermissionTimeout;
+}
+
+/** The platform dispatches client tools by bare local name; the snapshot may carry `c_local_`. */
+export function capabilityAllows(allowedTools: ReadonlySet<string>, toolName: string): boolean {
+  return allowedTools.has(toolName) || allowedTools.has(`c_local_${toolName}`);
+}
+
+export function confirmationTimeoutMessage(toolName: string, timeoutMs: number): string {
+  const seconds = Math.floor(timeoutMs / 1000);
+  const waited = seconds > 0 ? `${seconds} 秒` : `${Math.floor(timeoutMs)} 毫秒`;
+  return `工具 ${toolName} 的执行确认已超时（等待用户确认超过 ${waited}），用户未及时响应。请尝试其他不需要用户确认的方案，或在用户在线时重新尝试。`;
+}
+
+function withinTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (timeoutMs <= 0) {
+    return promise;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const elapsed = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new PermissionTimeout("Permission check timed out")),
+      timeoutMs,
+    );
+    timer.unref?.();
+  });
+  return Promise.race([promise, elapsed]).finally(() => clearTimeout(timer));
+}

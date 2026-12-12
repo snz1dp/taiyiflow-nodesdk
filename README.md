@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：Phase 0–Phase 3 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话并通过 Hook 观察事件。当前**不执行客户端工具**，也没有 `pause`/`resume` 等执行控制与断线恢复。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
+**当前状态：Phase 0–Phase 4 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认。当前还没有 `pause`/`resume` 等执行控制、断线恢复与持久化的结果补传。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
 
 ## 已实现（Phase 1）
 
@@ -94,9 +94,53 @@ try {
 - Hook 是观察者：Hook 抛出的异常不会中断事件流。
 - 可运行的完整示例见 [examples/minimal.ts](examples/minimal.ts) 与 [examples/multi-session.ts](examples/multi-session.ts)。
 
+## 已实现（Phase 4）：工具与审批
+
+```ts
+import {
+  PermissionDecision,
+  TaiyiAgent,
+  ToolResult,
+  toolCallArguments,
+  toolDefinition,
+} from "taiyiflow-sdk";
+
+const agent = new TaiyiAgent({
+  baseUrl: process.env.TAIYIFLOW_BASE_URL!,
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+  flowId: process.env.TAIYIFLOW_FLOW_ID!,
+  // 工作区：File、Search、Shell 只能访问这个目录及其子目录。
+  workspace: process.env.TAIYIFLOW_WORKSPACE!,
+  // Shell 只能启动这里列出的程序；默认为空，即任何命令都不会执行。
+  allowedShellCommands: [process.env.TAIYIFLOW_NODE!],
+});
+
+agent.registerTool(
+  "get_weather",
+  (_context, call) => ToolResult.ok(call.id, { city: toolCallArguments(call)["city"] }),
+  {
+    definition: toolDefinition(
+      "get_weather",
+      "查询指定城市的天气",
+      { city: { type: "string" } },
+      { required: ["city"] },
+    ),
+  },
+);
+```
+
+使用要点：
+
+- 只有带 `definition` 的工具才会声明给平台；平台下发的工具事件按「权限 → before → takeover 或插件 → after」执行，结果通过 REST 回报。
+- 默认策略下，`write_file` 与 `file_edit` 需要用户确认：读取到工具事件后调用 `session.approve(callId)` 或 `session.deny(callId, reason)`，超时按失败回报。
+- 可用 `permissionHook` 自定义全部权限判定，或用 `permissionSettings` 添加规则。`readonly` 策略只放行白名单内的只读工具。
+- 后台进程用 `process_list`、`process_output`、`process_stop`、`process_cleanup` 与 `task_delete` 管理；句柄只在创建它的会话内有效。
+- 只使用自定义工具时传入 `enableBuiltinTools: false`，不注册内置插件。
+- 可运行的完整示例见 [examples/tools.ts](examples/tools.ts)。
+
 ## 目标特性
 
-- File/Search/Shell、媒体理解、SKILL、可选 Chromium、Streamable HTTP/stdio MCP。
+- 媒体理解、SKILL、可选 Chromium、Streamable HTTP/stdio MCP（File/Search/Shell 已实现）。
 - `pause`/`cancel`/`attach`/`resume`/`retry`/`repeat`、工具挂起与有界结果 Outbox。
 - REST 能力面全集。
 - 可选协同连接、DigitalWorker、身份 SPI、平台审批、加密凭证与受控子任务。

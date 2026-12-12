@@ -123,6 +123,62 @@ export {
 
 export { ServiceConfig, type LicenseSummary } from "./models/service-config.js";
 
+export { FlowMetadata } from "./models/flow-metadata.js";
+
+export {
+  PluginManager,
+  ToolDefinition,
+  toolDefinition,
+  type CloseablePlugin,
+  type FlowFeatures,
+  type SessionCleanup,
+  type ToolExecutionContext,
+  type ToolHandler,
+} from "./plugins/manager.js";
+
+export {
+  WorkspaceAudit,
+  IGNORED_DIRECTORIES,
+  type AuditLimits,
+  type AuditResult,
+  type FileMetadata,
+  type WorkspaceChange,
+  type WorkspaceScan,
+} from "./plugins/workspace.js";
+
+export { registerBuiltinPlugins, type BuiltinPluginsInit } from "./plugins/builtin.js";
+export { FilePlugin, type FilePluginOptions, type FilePluginCallOptions } from "./plugins/files.js";
+export { SearchPlugin, FILE_SEARCH_SKIP_DIRS, type SearchPluginOptions } from "./plugins/search.js";
+export { ShellPlugin, type ShellPluginInit, type DeclaredOperation } from "./plugins/shell.js";
+
+export {
+  PermissionSettings,
+  PermissionRule,
+  type PermissionRuleInput,
+  type PermissionSettingsInit,
+} from "./security/permission.js";
+
+export { PermissionGate, extractCommand, analyzeCommandArguments } from "./security/gate.js";
+
+export { ApprovalBroker, type Approval, type ApprovalWaitOptions } from "./tools/approval.js";
+
+export {
+  ToolDispatcher,
+  capabilityAllows,
+  confirmationTimeoutMessage,
+  type DispatchOptions,
+  type DispatcherInit,
+} from "./tools/dispatch.js";
+
+export {
+  ReportStatus,
+  TOOL_RESULT_PATH,
+  ToolResultReporter,
+  isTerminalRejection,
+  type ReportOutcome,
+  type ReporterInit,
+} from "./tools/reporter.js";
+
 export {
   DEFAULT_LOGIN_PATH_PATTERNS,
   LOGIN_PAGE_DETAIL,

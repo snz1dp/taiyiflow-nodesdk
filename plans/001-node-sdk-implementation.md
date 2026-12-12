@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0、Phase 1、Phase 2、Phase 3 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，Phase 4 待实施。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0、Phase 1、Phase 2、Phase 3、Phase 4 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批与内置插件已落地，Phase 5 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -152,24 +152,25 @@ try {
 
 ### 4.2 命名映射
 
-| Python / Java                              | Node 目标 API                                                      | 语义                                           |
-| ------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------- |
-| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)`                                          | 构造时校验必填配置                             |
-| `agent.session()` / `newSession()`         | `agent.createSession({ sessionId?, sessionHooks?, streamHooks? })` | 新建隔离会话，可指定 `sessionId` 与会话级 Hook |
-| `chat(...)`                                | `chat(input, options?)`                                            | 返回 `AsyncIterable<StreamEvent>`              |
-| `on_stream()` / `onStream()`               | `onStream()`                                                       | 注册流 Hook                                    |
-| `on_tool()` / `onToolExecution()`          | `onToolExecution()`                                                | 注册工具 Hook                                  |
-| `on_permission()` / `onPermission()`       | `onPermission()`                                                   | 注册权限 Hook                                  |
-| `on_session()` / `onLifecycle()`           | `onLifecycle()`                                                    | 注册会话 Hook                                  |
-| `pause()` / `cancel()`                     | 同名异步方法                                                       | 服务端执行控制                                 |
-| `attach()` / `resume()`                    | 同名方法，返回事件流                                               | 重接原执行或检查点，不主动新建 run             |
-| `retry()` / `repeat()`                     | 同名方法，返回事件流                                               | 明确创建新 run                                 |
-| `approve()` / `deny()`                     | 同名同步方法，返回 `boolean`                                       | 裁决本地待审批工具；未知或重复回执返回 `false` |
-| `interrupt()`                              | 同名方法                                                           | 仅取消本地执行与流资源                         |
-| `wait(timeout=None)`                       | `wait({ timeoutMs?, signal? })`                                    | 等待会话结束                                   |
-| `aclose()` / `shutdown()`                  | `close()`                                                          | 幂等释放资源                                   |
-| `worker.start()` / `aclose()`              | `start()` / `stop()`                                               | 明确生命周期与资源所有权                       |
-| `flow_adapter=`                            | `flowAdapter`                                                      | 定制新执行首帧的回调，attach/resume 不经过     |
+| Python / Java                              | Node 目标 API                                                      | 语义                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ |
+| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)`                                          | 构造时校验必填配置                                     |
+| `agent.session()` / `newSession()`         | `agent.createSession({ sessionId?, sessionHooks?, streamHooks? })` | 新建隔离会话，可指定 `sessionId` 与会话级 Hook         |
+| `chat(...)`                                | `chat(input, options?)`                                            | 返回 `AsyncIterable<StreamEvent>`                      |
+| `on_stream()` / `onStream()`               | `onStream()`                                                       | 注册流 Hook                                            |
+| `register_tool()`                          | `registerTool(name, handler, { definition })`                      | 注册自定义工具；只有带 definition 的工具才会声明给平台 |
+| `on_tool()` / `onToolExecution()`          | `onToolExecution()`                                                | 注册工具 Hook                                          |
+| `on_permission()` / `onPermission()`       | `onPermission()`                                                   | 注册权限 Hook                                          |
+| `on_session()` / `onLifecycle()`           | `onLifecycle()`                                                    | 注册会话 Hook                                          |
+| `pause()` / `cancel()`                     | 同名异步方法                                                       | 服务端执行控制                                         |
+| `attach()` / `resume()`                    | 同名方法，返回事件流                                               | 重接原执行或检查点，不主动新建 run                     |
+| `retry()` / `repeat()`                     | 同名方法，返回事件流                                               | 明确创建新 run                                         |
+| `approve()` / `deny()`                     | 同名同步方法，返回 `boolean`                                       | 裁决本地待审批工具；未知或重复回执返回 `false`         |
+| `interrupt()`                              | 同名方法                                                           | 仅取消本地执行与流资源                                 |
+| `wait(timeout=None)`                       | `wait({ timeoutMs?, signal? })`                                    | 等待会话结束                                           |
+| `aclose()` / `shutdown()`                  | `close()`                                                          | 幂等释放资源                                           |
+| `worker.start()` / `aclose()`              | `start()` / `stop()`                                               | 明确生命周期与资源所有权                               |
+| `flow_adapter=`                            | `flowAdapter`                                                      | 定制新执行首帧的回调，attach/resume 不经过             |
 
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
@@ -195,9 +196,9 @@ try {
 - **时长与 Hook**：配置中的时长一律用毫秒并以 `Ms` 结尾（`timeoutMs`、`recoveryMinBackoffMs`）。四类 Hook 的回调既可同步也可异步返回（`MaybePromise<T>`），按注册顺序依次等待执行，Agent 级 Hook 先于会话级 Hook。流 Hook 与会话 Hook 是观察者，其异常被捕获并经 logger 记录，不影响事件流；工具 Hook 与权限 Hook 的异常使该次工具调用失败并照常回报。
 - **权限判定**：`PermissionPolicy` 为 `auto` / `confirm` / `readonly`。`confirm` 对写操作给出 `ask`，对只读工具给出 `allow`；`readonly` 采用只读白名单，名单外一律 `deny`。权限 Hook 的 `onPermission` 可直接返回 `PermissionDecision`，或返回带 `reason` 的 `PermissionResult`（替代 Python 的 `PermissionHook.evaluate`）。
 - **取消**：用户取消只通过 `AbortSignal` 传入，SDK 不把它包装成异常，也不吞成普通失败结果。
-- **Agent 配置**：`resolveAgentOptions` 在构造时校验 `baseUrl`（非空且为 http/https 绝对地址）、`flowId`、`clientType`、队列与并发上限、恢复次数与退避区间、各项超时；`flowId` 可省略，由后续阶段在执行时解析服务端默认 Flow。当前 `AgentOptions` 只含 Phase 1–3 所需字段，workspace、shell、Outbox、SKILL、浏览器、logger 与身份相关选项随各自阶段补充。
+- **Agent 配置**：`resolveAgentOptions` 在构造时校验 `baseUrl`（非空且为 http/https 绝对地址）、`flowId`、`clientType`、队列与并发上限、恢复次数与退避区间、各项超时；`flowId` 可省略，由后续阶段在执行时解析服务端默认 Flow。`AgentOptions` 随各阶段补充：Phase 3 增加 `logger` 与 `onUnauthorized`，Phase 4 增加 workspace、shell 与权限选项（见 4.7）；Outbox、SKILL、浏览器与身份相关选项随各自阶段补充。
 
-Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCancel`、`ScheduleCancel`、`ReleasePush`、`ResumeRequest`）在 Python 中为手工解析的数据类，放到 Phase 7/8 随协同连接实现；`FlowMetadata` 放到 Phase 6 随 REST 能力全集实现。
+Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCancel`、`ScheduleCancel`、`ReleasePush`、`ResumeRequest`）在 Python 中为手工解析的数据类，放到 Phase 7/8 随协同连接实现；`FlowMetadata` 在 Phase 4 只为工具供应增加了最小只读模型（`agent.getFlowMetadata`），完整字段与对照测试放到 Phase 6。
 
 ### 4.5 Phase 2 冻结的传输语义
 
@@ -232,6 +233,25 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 - **并发上限**：`maxSessionConcurrency` 显式配置优先，`0` 表示禁止执行；未配置时取平台配置的 `client_max_session_concurrency`（缺省 3，负数表示不限）。平台配置尚未加载时先放行再异步复核，超限时本次执行以 `SessionConflictError` 失败；配置读取失败按不限处理，30 秒内不重试。同一时刻有其他会话在执行时记录一条警告。
 - **资源与身份**：`session.close()` 与 `agent.close()` 幂等；Agent 关闭时中断全部会话并关闭 REST 客户端，之后拒绝新建会话。会话数受 `maxSessions`（默认 100）限制，重复的 `sessionId` 抛 `SessionConflictError`。`clientId` 缺省为每个 Agent 一个随机 UUID，`deviceId` 缺省与之相同。
 - **新增配置**：`AgentOptions` 增加 `logger`（默认不输出）与 `onUnauthorized`（凭证失效时刷新后重试一次）。
+
+### 4.7 Phase 4 冻结的工具链语义
+
+以下语义已随 Phase 4 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`ToolDispatcher`、`ApprovalBroker`、`ToolResultReporter`、`PluginManager`、`PermissionGate`、`PermissionSettings`、`PermissionRule`、`toolDefinition` 与三个内置插件均从包根导出。
+
+- **工具链顺序**：`ToolDispatcher.dispatch` 固定为「能力与请求模式检查 → 权限 → before → takeover 或插件 → after」，结果一律交由调用方回报 REST。能力快照里没有的工具名（平台以 `c_local_` 前缀下发时同样算命中）返回 `Tool is not present in the capability snapshot`；`ask`/`plan` 请求模式下的写操作返回 `Mutating tools are disabled in <mode> mode`。
+- **权限判定**：未配置 `permissionHook` 时先用默认策略判定，再依次执行权限 Hook；配置了 `permissionHook` 时它替代默认门控，默认策略只决定工具目录里声明哪些工具。任一环节给出 `deny` 即终止。权限 Hook 抛出异常时该次调用失败（`Permission check failed: …`），调用方的 `AbortSignal` 取消照常向上传递，不转成失败结果。
+- **ASK 与审批**：`ask` 进入会话级等待，由 `session.approve(callId)` / `session.deny(callId, reason?)` 裁决，未知或已裁决的 `callId` 返回 `false`。默认超时 `permissionTimeoutMs` 为 300000，0 表示一直等待；超时或拒绝都形成失败结果并照常回报，超时消息为 `工具 <名称> 的执行确认已超时（等待用户确认超过 <时长>），用户未及时响应。…`。同一 `callId` 重复等待抛 `ToolExecutionError`。
+- **默认门控（`PermissionGate`）**：`write_file` 与 `file_edit` 始终需要确认，除非 `permissionSettings.writeConfirmation` 为 `direct`；`readonly` 对写操作直接拒绝（`只读模式禁止执行该工具 (<名称>)`），对白名单外的只读工具同样拒绝，显式 `allow` 规则可以豁免；`confirm` 下写操作转 `ask`；`auto` 下始终执行高危命令守卫，命中即拒绝。命令无法完全解析时，`auto` 仍执行高危守卫（命中即拒绝），其余策略转为确认。权限规则按工具类别或工具名匹配，`deny` 优先于 `ask`，`ask` 优先于 `allow`。
+- **Hook 修改**：`before` 返回新的 `ToolCall` 即替换本次调用，返回 `undefined` 表示取消（`Tool call cancelled by before hook`），抛出异常使调用失败；`takeover` 只有返回结果才接管，后面的 Hook 不再执行；`after` 返回新结果即替换，其异常被忽略，不会把已完成的调用变成失败。
+- **插件管理**：`PluginManager` 用 `register(name, handler, { definition })` 注册工具，名称必须非空、定义的名称必须与注册名一致。`execute` 找不到处理器时返回 `No handler for tool: <名称>`，处理器抛出的异常脱敏后作为失败结果返回。`close()` 幂等并关闭已注册的可关闭插件。
+- **结果回报**：`ToolResultReporter` 只向 `POST /api/v1/agents/client/call/result` 发送结果，默认最多重试 3 次、首次间隔 500 ms、指数退避。平台以 `tool_call_paused`/`tool_call_cancelled` 拒绝时视为已处理（丢弃，不重放）；401/403/408/429 与 5xx 重试；其余 4xx 请求缺陷进入 `dead_letter`，重试耗尽后为 `pending`。结果既没有 `success` 也没有 `suspend` 时抛 `ToolExecutionError`。
+- **Agent 接线**：`TaiyiAgent` 收到工具事件后经上述链路执行并回报；会话被中断、恢复代次变化或会话已不接受结果时，迟到的结果被丢弃且不回报；回报未被接受时向事件流发送 `ToolExecutionError`。`enableBuiltinTools` 默认开启，注册 Shell、File、Search 三个插件；`enableBuiltinTools: false` 时不注册，适合只使用自定义工具的场景。
+- **工作区**：`workspace` 是内置工具的根目录，默认为当前工作目录，支持 `~`。每个会话在根目录下获得独立子目录（由 flowId 与 sessionId 确定，同一会话稳定），工具上下文的 `workspace` 指向该子目录；File、Search 与 Shell 的 `cwd` 都不能离开配置的根目录。
+- **内置工具**：
+  - File（`read_file`、`write_file`、`file_edit`、`list_files`）：路径解析后必须位于工作区内，符号链接指向外部时拒绝；写入为原子替换；读取依次尝试 BOM、UTF-8、Big5、GB18030，与 Python 的判定结果一致。
+  - Search（`search`/`grep`、`glob_files`、`search_files`）：不跟随符号链接，默认跳过 `node_modules`、`.git` 等目录与二进制文件；`search_files` 单次最多返回 200 条，支持 `offset`、`includeHidden`、`includeExcludedDirs` 与 glob 过滤。
+  - Shell（`shell`/`bash`/`execute_command`/`shell_exec`）：用 `spawn` 直接启动、不经过系统 shell，第一个词元必须精确命中 `allowedShellCommands`（默认为空，即全部拒绝）；超时为 `shellCommandTimeoutMs`（默认 30000），单次调用可用 `timeout`（秒）覆盖。后台进程通过 `process_list`/`process_output`/`process_stop`/`process_cleanup`/`task_delete` 管理，句柄是 SDK 私有的随机标识，只在其所属会话内有效；停止会结束整个进程树，会话关闭时停止该会话的后台进程，单次执行结束不停止。
+- **新增配置**：`AgentOptions` 增加 `workspace`、`enableBuiltinTools`、`allowedShellCommands`、`shellCommandTimeoutMs`（必须为正数）、`permissionHook`、`permissionHooks`、`permissionSettings`。
 
 ## 5. 协议与行为对齐清单
 
@@ -311,6 +331,20 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 | 通知列表             | `/client/notifications/recent` 使用 `limit`（1–100，默认 100）、`offset` 与 `tab`，无游标分页                                                                        | Phase 6 按 `limit`/`offset` 实现                                                                          |
 | persistentToken 换牌 | `/xeai/sso/salt` 与 `/xeai/sso` 由慧码至一统一身份认证服务提供，不在 TaiyiFlow 后端仓库内，后端代码无法核查                                                          | Phase 8 按 Python 的 salt → 签名 → `access_token` 流程实现，联调时验证                                    |
 
+### 5.7 Phase 4 刻意偏差登记
+
+以下为 2026-12-12 移植 Phase 4 时相对 Python SDK 的刻意偏差，均由测试固定。
+
+| 项                         | Python 行为                        | Node 行为                                                                            | 原因                                                             |
+| -------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| 自定义工具声明             | `register_tool` 可只传名称与处理器 | `registerTool(name, handler, { definition })` 传入 `definition` 后才向平台声明该工具 | 与「没有定义的工具不声明」保持一致，避免模型调用无 schema 的工具 |
+| 能力快照                   | 仅用于过滤                         | 快照里没有的工具既不声明也不可执行                                                   | 平台只分发已声明的工具，提前失败可避免无效回报                   |
+| 工具供应开关               | 直接读取 Flow 元数据               | 经 `GET /api/v1/run/{flowId}/metadata` 判断，结果缓存                                | 后端以此端点决定是否接受客户端工具                               |
+| Big5 解码                  | Python 内置 `big5` 编解码表        | 内置与 Python 一致的生成表（`big5-table.ts`）                                        | Node 自带的 Big5 表更大，会把 GBK 文本误解码为 Big5              |
+| `search_files` 的 `engine` | `"python"`                         | `"node"`                                                                             | 该字段标识执行引擎，Java SDK 同样取 `"java"`                     |
+| 工作区审计测试             | 按真实时间断言扫描耗时             | 时间轴按 1/10 缩放后断言                                                             | CI 机器的文件系统耗时波动大，缩放后断言的仍是同一降级语义        |
+| 持久化 Outbox 与检查点     | 随工具调度实现                     | 放到 Phase 5                                                                         | 本阶段的回报重试在内存中完成，持久化补传依赖 Phase 5 的恢复流程  |
+
 ## 6. 分阶段实施
 
 状态取值：待实施 / 进行中 / 待联调 / 已完成。「离线完成」与「待联调」同义（离线退出条件已满足，真实平台验收项待使用方执行）。只有代码、测试和文档均达到退出条件才可标记已完成。
@@ -375,11 +409,29 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 
 ### Phase 4 — 工具调度、审批与内置插件
 
-- 状态：待实施；依赖 Phase 3。
-- 实现插件管理器、工具调度器、执行上下文、权限策略、审批代理与工具结果 REST 回报。
-- 移植 File、Search、Shell、后台进程管理、高危命令守卫与权限门控，完成 workspace 限制、白名单、输出限制、取消和清理测试。
-- 完成工具接管、拒绝、ASK 超时、Hook 修改、重复审批、回报失败等测试及示例。
-- 退出条件：Python 与 Java 的调度、审批、插件、Outbox 关键用例均有对照；危险默认配置失败关闭。
+- 状态：已完成（离线）；真实平台验收项待联调（见下）。依赖 Phase 3。
+- 已实现（`src/tools`、`src/security`、`src/plugins`，均从包根导出）：
+  - `PluginManager` 与 `toolDefinition`：工具注册、定义校验、会话级清理与关闭。
+  - `ToolDispatcher`、`ApprovalBroker`：固定工具链、权限判定、ASK 等待与裁决、能力快照检查。
+  - `ToolResultReporter`：工具结果 REST 回报、有界重试与失败分类。
+  - `PermissionGate`、`PermissionSettings`、`PermissionRule`、`ToolCategory`：权限策略、规则匹配与只读白名单。
+  - `shell_analysis` 与 `command_guard`：命令结构化分析、间接执行载荷与高危命令守卫。
+  - `FilePlugin`、`SearchPlugin`、`ShellPlugin`、`BackgroundProcessRegistry`、`WorkspaceAudit` 与 `registerBuiltinPlugins`：内置工具、后台进程和工作区变更审计。
+  - `FlowMetadata`（最小只读模型）与 `TaiyiAgent.getFlowMetadata`，用于工具供应开关。
+  - `TaiyiAgent` 新增 `registerTool`、`onToolExecution`、`onPermission`、`workspaceFor`；`AgentSession` 新增 `approve`、`deny`。
+- 已冻结的语义登记在 4.7，刻意偏差登记在 5.7。
+- 示例：[examples/tools.ts](../examples/tools.ts) 注册一个自定义工具，用权限 Hook 决定放行或确认，并在读取事件时调用 `approve`/`deny`。
+- 测试（`tests/unit`）：
+  - `plugin-manager`、`tool-dispatch`、`tool-reporter`、`permission-gate`：工具链顺序、takeover、before 取消、after 替换、ASK 超时与拒绝、重复审批、能力快照、回报重试与死信、只读白名单与写操作确认。
+  - `command-guard`、`shell-analysis`：移植 Python `test_command_guard` 的高危命令矩阵与间接执行载荷用例。
+  - `file-plugin`、`search-plugin`、`shell-plugin`、`processes`、`workspace-audit`：移植 Python 的 `test_file_read_contract`、`test_file_edit_contract`、`test_search_files`、`test_shell_contract`、`test_shell_workspace_audit`、`test_session_process_cleanup` 与 `test_plugins` 的对应场景，覆盖路径穿越、符号链接逃逸、命令白名单、输出上限、超时、进程树清理和会话隔离。
+- `npm run check` 全部通过，语句覆盖率 91.2%。
+- 退出条件：Python 与 Java 的调度、审批、插件关键用例均有对照；危险默认配置失败关闭（命令白名单默认为空、只读策略名单外拒绝、写操作默认需要确认）。——离线部分均已满足；Outbox 用例按 5.7 移到 Phase 5。
+- 遗留与范围取舍：
+  - 持久化 Outbox、检查点与断线补传在 Phase 5 实现；本阶段的回报重试只在内存中进行，进程退出后未回报的结果会丢失。
+  - `stdinPrompt` 需要用户交互运行时，在后续阶段实现；在此之前该参数失败关闭。
+  - Schedule、Todo、AskUser、SessionContext 与媒体工具不在本阶段；Java SDK 的用例对照以 Python 的同名场景为准，Java 独有的用例随对应能力补充。
+  - 待联调（对应 8.3 的 #3）：真实平台的工具事件下发与结果回报、能力快照与 `metadata` 端点的字段、权限策略与平台的审批展示是否一致。
 
 ### Phase 5 — 执行控制、恢复、Outbox 与挂起
 
@@ -550,11 +602,12 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 
 ## 11. 变更记录
 
-| 日期       | 内容                                                                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                          |
-| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                      |
-| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数 |
-| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                           |
-| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                       |
-| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                          |
+| 日期       | 内容                                                                                                                                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-12 | Phase 4 完成：插件管理器、工具调度、审批、结果回报、权限门控、命令守卫与 File/Search/Shell 插件落地；新增 4.7 登记冻结的工具链语义、5.7 登记刻意偏差，4.2 补充 `registerTool`；Outbox 移到 Phase 5 |
+| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                                             |
+| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                                         |
+| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数                    |
+| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                                              |
+| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                                          |
+| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                                             |

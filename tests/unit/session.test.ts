@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { toolDefinition } from "../../src/plugins/manager.js";
 import { WebSocketServer } from "ws";
 import {
   ChatRequest,
@@ -7,6 +11,8 @@ import {
   ProtocolError,
   SseStreamClient,
   AgentSession,
+  ApiError,
+  PermissionDecision,
   SessionClosedError,
   SessionConflictError,
   SessionState,
@@ -15,12 +21,15 @@ import {
   StreamEvent,
   StreamIdleTimeoutError,
   TaiyiAgent,
+  ToolExecutionError,
+  ToolResult,
   TransportError,
   WebSocketStreamClient,
   type AgentOptions,
   type Logger,
   type SessionHook,
   type StreamHook,
+  type ToolExecutionHook,
 } from "../../src/index.js";
 import { startServer, type TestServer } from "../support/server.js";
 
@@ -30,9 +39,17 @@ function makeAgent(init: Partial<AgentOptions> = {}): TaiyiAgent {
     flowId: "flow-id",
     apiKey: "secret",
     streamProtocol: "websocket",
+    // Tool dispatch creates a per-session directory under the workspace root.
+    workspace: workspaceRoot,
+    enableBuiltinTools: false,
     ...init,
   });
 }
+
+const workspaceRoot = mkdtempSync(path.join(tmpdir(), "taiyiflow-session-"));
+afterAll(() => {
+  rmSync(workspaceRoot, { recursive: true, force: true });
+});
 
 const event = (name: string, data: Record<string, unknown> = {}): StreamEvent =>
   StreamEvent.fromWire({ event: name, data });
@@ -983,5 +1000,355 @@ describe("hook isolation", () => {
     expect(logger.entries.join("\n")).toContain("Session start hook failed");
     expect(logger.entries.join("\n")).not.toContain("leaked-secret");
     expect(session.state).toBe(SessionState.DONE);
+  });
+});
+
+describe("AgentSession tools", () => {
+  const toolEvent = (name: string): StreamEvent =>
+    event("client_tool", {
+      function: { id: "call-1", name, arguments: {} },
+      context: { session_id: "session-1", run_id: "run-1" },
+    });
+
+  const declared = (name: string) => ({ definition: toolDefinition(name, name, {}) });
+
+  function stubMetadata(agent: TaiyiAgent): void {
+    vi.spyOn(agent.rest, "get").mockResolvedValue({ features: [] });
+  }
+
+  function stubReport(agent: TaiyiAgent, outcome?: unknown): ReturnType<typeof vi.spyOn> {
+    return vi.spyOn(agent.rest, "post").mockImplementation(async () => {
+      if (outcome instanceof Error) {
+        throw outcome;
+      }
+      return outcome;
+    });
+  }
+
+  it("(test_tools: test_session_tool_event_executes_and_reports) executes and reports", async () => {
+    const agent = makeAgent({ permissionPolicy: "auto" });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool(
+      "echo",
+      (_context, toolCall) => ToolResult.ok(toolCall.id, "done"),
+      declared("echo"),
+    );
+    const post = stubReport(agent, {});
+    const requests: ChatRequest[] = [];
+    patchStream(agent, async function* (request) {
+      requests.push(request);
+      yield toolEvent("echo");
+      yield close();
+    });
+
+    const session = agent.createSession({ sessionId: "session-1" });
+    const received = await collect(session.chat("hello"));
+
+    expect(received.map((item) => item.event)).toEqual(["client_tool", "close"]);
+    expect(session.state).toBe(SessionState.DONE);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]?.[0]).toBe("/api/v1/agents/client/call/result");
+    expect(post.mock.calls[0]?.[1]).toMatchObject({
+      flow_id: "flow-id",
+      session_id: "session-1",
+      run_id: "run-1",
+      call_id: "call-1",
+      success: true,
+      result: "done",
+    });
+    expect(session.toolExecutionObserved).toBe(true);
+    expect(requests[0]?.availableTools).toEqual(["c_local_echo"]);
+    expect(requests[0]?.clientMcpServers).toEqual({
+      local: [expect.objectContaining({ name: "echo" })],
+    });
+  });
+
+  it("(test_tools: test_tool_event_is_visible_before_approval_completes) waits for approval", async () => {
+    const agent = makeAgent({ permissionPolicy: "confirm", permissionTimeoutMs: 1_000 });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool(
+      "write_file",
+      (_context, toolCall) => ToolResult.ok(toolCall.id, "done"),
+      declared("write_file"),
+    );
+    const post = stubReport(agent, {});
+    patchStream(agent, async function* () {
+      yield toolEvent("write_file");
+      yield close();
+    });
+
+    const session = agent.createSession({ sessionId: "session-1" });
+    const iterator = session.chat("hello")[Symbol.asyncIterator]();
+    const pending = await iterator.next();
+
+    expect(pending.value?.event).toBe("client_tool");
+    expect(session.state).toBe(SessionState.TOOL_CALLING);
+    expect(post).not.toHaveBeenCalled();
+    expect(session.approve("call-1")).toBe(true);
+    expect(session.approve("call-1")).toBe(false);
+    expect((await iterator.next()).value?.event).toBe("close");
+    expect((await iterator.next()).done).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]?.[1]).toMatchObject({ call_id: "call-1", success: true });
+    expect(session.state).toBe(SessionState.DONE);
+  });
+
+  it("reports a denial with its reason and rejects unknown decisions", async () => {
+    const agent = makeAgent();
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool(
+      "write_file",
+      () => {
+        throw new Error("must not run");
+      },
+      declared("write_file"),
+    );
+    const post = stubReport(agent, {});
+    patchStream(agent, async function* () {
+      yield toolEvent("write_file");
+      yield close();
+    });
+
+    const session = agent.createSession({ sessionId: "session-1" });
+    const iterator = session.chat("hello")[Symbol.asyncIterator]();
+    await iterator.next();
+
+    expect(session.deny("unknown")).toBe(false);
+    expect(session.deny("call-1", "  not allowed  ")).toBe(true);
+    await collect(iterator);
+
+    expect(post.mock.calls[0]?.[1]).toMatchObject({
+      success: false,
+      error_message: "not allowed",
+    });
+  });
+
+  it("binds registered definitions to the start request", async () => {
+    const agent = makeAgent({ permissionPolicy: "auto" });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool("echo", (_context, toolCall) => ToolResult.ok(toolCall.id), {
+      definition: toolDefinition("echo", "Echo a value", { value: { type: "string" } }),
+    });
+    const requests: ChatRequest[] = [];
+    patchStream(agent, async function* (request) {
+      requests.push(request);
+      yield close();
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+
+    await collect(session.chat("hello"));
+    await collect(session.chat(ChatRequest.fromWire(ChatRequest.toWire({ inputValue: "again" }))));
+
+    const expected = {
+      name: "echo",
+      description: "Echo a value",
+      input_schema: expect.objectContaining({ type: "object" }),
+    };
+    for (const request of requests) {
+      expect(request.availableTools).toEqual(["c_local_echo"]);
+      expect(request.clientMcpServers).toEqual({ local: [expected] });
+    }
+    expect(session.runContext.availableTools).toEqual([expected]);
+    expect(session.runContext.clientMcpServers).toEqual({ local: [expected] });
+  });
+
+  it("keeps explicit non-local tools and hides mutating tools in ask mode", async () => {
+    const agent = makeAgent({ permissionPolicy: "auto" });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool("write_file", (_context, toolCall) => ToolResult.ok(toolCall.id), {
+      definition: toolDefinition("write_file", "Writes", {}),
+    });
+    const requests: ChatRequest[] = [];
+    patchStream(agent, async function* (request) {
+      requests.push(request);
+      yield close();
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+    const request = ChatRequest.fromWire(
+      ChatRequest.toWire({
+        inputValue: "hi",
+        requestType: "ask",
+        availableTools: ["write_file", "server_tool"],
+      }),
+    );
+
+    await collect(session.chat(request));
+
+    expect(requests[0]?.availableTools).toEqual(["server_tool"]);
+    expect(requests[0]?.clientMcpServers).toBeUndefined();
+  });
+
+  it("notifies the stream when the platform rejects a result", async () => {
+    const agent = makeAgent({ permissionPolicy: "auto" });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool(
+      "echo",
+      (_context, toolCall) => ToolResult.ok(toolCall.id),
+      declared("echo"),
+    );
+    stubReport(
+      agent,
+      new ApiError(400, { code: "tool_call_success_required" }, { method: "POST", path: "r" }),
+    );
+    const errors: unknown[] = [];
+    agent.onStream({ onError: (_sessionId, error) => void errors.push(error) });
+    patchStream(agent, async function* () {
+      yield toolEvent("echo");
+      yield close();
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+
+    await collect(session.chat("hello"));
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(ToolExecutionError);
+  });
+
+  it("fails the run on an invalid tool event", async () => {
+    const agent = makeAgent({ permissionPolicy: "auto" });
+    agents.push(agent);
+    stubMetadata(agent);
+    const post = stubReport(agent, {});
+    patchStream(agent, async function* () {
+      yield event("client_tool", { context: { run_id: "run-1" } });
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+
+    await expect(collect(session.chat("hello"))).rejects.toThrow(ProtocolError);
+
+    expect(session.state).toBe(SessionState.ERROR);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("denies pending approvals on interrupt and discards the late result", async () => {
+    const agent = makeAgent({ permissionPolicy: "auto", permissionTimeoutMs: 60_000 });
+    agents.push(agent);
+    stubMetadata(agent);
+    const started = deferred();
+    const release = deferred();
+    agent.registerTool(
+      "slow",
+      async () => {
+        started.resolve();
+        await release.promise;
+        return ToolResult.ok("call-1", "late");
+      },
+      declared("slow"),
+    );
+    agent.registerTool("write_file", () => ToolResult.ok("call-2"), declared("write_file"));
+    const post = stubReport(agent, {});
+    patchStream(agent, async function* () {
+      yield toolEvent("slow");
+      yield event("client_tool", {
+        function: { id: "call-2", name: "write_file", arguments: {} },
+        context: { run_id: "run-1" },
+      });
+      await never();
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+    const iterator = session.chat("hello")[Symbol.asyncIterator]();
+    await iterator.next();
+    await started.promise;
+    await iterator.next();
+    expect(agent.tools.approvals.hasPending("session-1")).toBe(true);
+
+    await session.interrupt();
+    release.resolve();
+    await settled(session);
+
+    expect(agent.tools.approvals.hasPending("session-1")).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+    expect(session.state).toBe(SessionState.INTERRUPTED);
+  });
+
+  it("applies agent hooks before session hooks", async () => {
+    const order: string[] = [];
+    const hook = (label: string): ToolExecutionHook => ({
+      before: (sessionId, toolCall) => {
+        order.push(`${label}:${sessionId}`);
+        return toolCall;
+      },
+    });
+    const agent = makeAgent({ permissionPolicy: "auto", toolHooks: [hook("agent")] });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool(
+      "echo",
+      (_context, toolCall) => ToolResult.ok(toolCall.id),
+      declared("echo"),
+    );
+    stubReport(agent, {});
+    patchStream(agent, async function* () {
+      yield toolEvent("echo");
+      yield close();
+    });
+    const session = agent.createSession({ sessionId: "session-1", toolHooks: [hook("session")] });
+
+    await collect(session.chat("hello"));
+
+    expect(order).toEqual(["agent:session-1", "session:session-1"]);
+  });
+
+  it("lets a permission hook replace the default gate", async () => {
+    const agent = makeAgent({
+      permissionPolicy: "auto",
+      permissionHook: {
+        onPermission: () => ({ decision: PermissionDecision.DENY, reason: "blocked by policy" }),
+      },
+    });
+    agents.push(agent);
+    stubMetadata(agent);
+    agent.registerTool(
+      "read_file",
+      () => {
+        throw new Error("must not run");
+      },
+      declared("read_file"),
+    );
+    const post = stubReport(agent, {});
+    patchStream(agent, async function* () {
+      yield toolEvent("read_file");
+      yield close();
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+
+    await collect(session.chat("hello"));
+
+    expect(post.mock.calls[0]?.[1]).toMatchObject({
+      success: false,
+      error_message: "blocked by policy",
+    });
+  });
+
+  it("notifies plugin session finish and cleanup", async () => {
+    const agent = makeAgent();
+    agents.push(agent);
+    stubMetadata(agent);
+    const finished: string[] = [];
+    const cleaned: string[] = [];
+    agent.plugins.registerSessionFinish((id) => void finished.push(id));
+    agent.plugins.registerSessionCleanup((id) => void cleaned.push(id));
+    const closed: string[] = [];
+    agent.plugins.registerCloseable({ close: async () => void closed.push("closed") });
+    patchStream(agent, async function* () {
+      yield close();
+    });
+    const session = agent.createSession({ sessionId: "session-1" });
+    await collect(session.chat("hello"));
+
+    expect(finished).toEqual(["session-1"]);
+    expect(cleaned).toEqual([]);
+
+    await session.close();
+    await agent.close();
+
+    expect(cleaned).toEqual(["session-1"]);
+    expect(closed).toEqual(["closed"]);
   });
 });

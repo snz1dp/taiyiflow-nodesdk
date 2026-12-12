@@ -15,7 +15,12 @@ export interface StreamHook {
 export interface ToolExecutionHook {
   /** May replace or refuse the call; returning `undefined` refuses it. */
   before?(sessionId: string, toolCall: ToolCall): MaybePromise<ToolCall | undefined>;
-  after?(sessionId: string, toolCall: ToolCall, result: ToolResult): MaybePromise<ToolResult>;
+  /** May replace the result; returning `undefined` keeps it. */
+  after?(
+    sessionId: string,
+    toolCall: ToolCall,
+    result: ToolResult,
+  ): MaybePromise<ToolResult | undefined>;
   /** Takes the call over only when a result is returned. */
   takeover?(sessionId: string, toolCall: ToolCall): MaybePromise<ToolResult | undefined>;
 }

@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-本仓库 **Phase 0（协议核查与工程骨架）、Phase 1（模型、异常、配置与 Hook 契约）、Phase 2（REST、WS、SSE 与协议解析）与 Phase 3（`TaiyiAgent`、多会话与状态机）已完成（离线）**，M1 核心对话已具备离线闭环，Phase 4–10 尚未开始。包根已导出 `TaiyiAgent`、`AgentSession` 及传输类，可发起 WS/SSE 流式对话，但尚未向平台声明客户端工具，也没有执行控制与恢复；真实平台验收项待使用方联调。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节，Phase 1–3 冻结的契约分别登记在计划第 4.4–4.6 节。
+本仓库 **Phase 0（协议核查与工程骨架）、Phase 1（模型、异常、配置与 Hook 契约）、Phase 2（REST、WS、SSE 与协议解析）、Phase 3（`TaiyiAgent`、多会话与状态机）与 Phase 4（工具调度、审批与内置插件）已完成（离线）**，M1 核心对话已具备离线闭环，客户端工具可经权限、Hook 与内置插件执行并回报，Phase 5–10 尚未开始。包根已导出 `TaiyiAgent`、`AgentSession`、工具调度与 File/Search/Shell 插件；尚无执行控制、恢复与持久化 Outbox，真实平台验收项待使用方联调。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节，Phase 1–4 冻结的契约分别登记在计划第 4.4–4.7 节，Phase 4 的刻意偏差登记在计划第 5.7 节。
 
 实施以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为唯一权威总计划，应随实际进度更新计划状态，不得仅修改 README 宣称功能已完成或通过真实验收。
 

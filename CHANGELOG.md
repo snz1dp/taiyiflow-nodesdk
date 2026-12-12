@@ -12,6 +12,7 @@
 
 ### 变更
 
+- 2026-12-12：完成 Phase 4 工具调度、审批与内置插件。包根导出 `PluginManager`、`toolDefinition`、`ToolDispatcher`、`ApprovalBroker`、`ToolResultReporter`、`PermissionGate`、`PermissionSettings`、`PermissionRule`、`ToolCategory`、`FilePlugin`、`SearchPlugin`、`ShellPlugin`、`BackgroundProcessRegistry`、`WorkspaceAudit` 与 `registerBuiltinPlugins`；`TaiyiAgent` 新增 `registerTool`、`onToolExecution`、`onPermission`、`workspaceFor`，`AgentSession` 新增 `approve`、`deny`；`AgentOptions` 增加 `workspace`、`enableBuiltinTools`、`allowedShellCommands`、`shellCommandTimeoutMs`、`permissionHook`、`permissionHooks`、`permissionSettings`；新增 `examples/tools.ts`。
 - 2026-12-12：完成 Phase 2 传输层。包根导出 `RestClient`（动态 token、401 换牌重试、登录页防御、结构化错误、表单与流式 multipart 请求、原始字节下载）、`WebSocketStreamClient`、`SseStreamClient`、`SseFrameParser`、`StreamProtocolResolver`（AUTO 协议）与 `ExecutionController`（pause/cancel/可恢复检查点的请求封装）。
 - 2026-12-12：完成 Phase 3 核心对话。包根导出 `TaiyiAgent`（`createSession`、`onStream`、`onLifecycle`、默认 Flow 解析、并发上限、WS→SSE 回退、幂等 `close()`）、`AgentSession`（`chat`、`wait`、`interrupt`、`close`）、`SessionStream` 与有界事件队列、`StreamIdleWatchdog`；新增 `StreamIdleTimeoutError`，`AgentOptions` 增加 `logger` 与 `onUnauthorized`；新增 `examples/minimal.ts` 与 `examples/multi-session.ts`。工具执行、执行控制与恢复尚未实现，真实平台待联调。
 - 2026-12-12：新增异常 `StreamConnectionError`、`RequestTimeoutError`；新增可注入的 `Logger`，默认不输出。调用方的 `AbortSignal` 取消保持为运行时的 `AbortError`，不被包装成 SDK 异常。

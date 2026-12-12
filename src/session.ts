@@ -8,11 +8,12 @@ import {
   SessionClosedError,
   SessionConflictError,
   StreamClosedError,
+  ToolExecutionError,
   isLicenseDetail,
   licenseErrorFromCloseReason,
   redact,
 } from "./errors.js";
-import type { SessionHook, StreamHook } from "./hooks.js";
+import type { PermissionHook, SessionHook, StreamHook, ToolExecutionHook } from "./hooks.js";
 import type { Logger } from "./logger.js";
 import { ChatRequest, normalizeRelationSessions } from "./models/chat-request.js";
 import {
@@ -25,7 +26,7 @@ import {
 import { applyRequestDefaults } from "./models/request-defaults.js";
 import { RunContext } from "./models/run.js";
 import { StreamEvent } from "./models/stream-event.js";
-import { withIdleWatchdog } from "./watchdog.js";
+import { StreamIdleWatchdog, withIdleWatchdog } from "./watchdog.js";
 import type { TaiyiAgent } from "./agent.js";
 
 export const EXECUTING_STATES: ReadonlySet<string> = new Set<string>([
@@ -45,6 +46,20 @@ const RESTART_STATES: ReadonlySet<string> = new Set<string>([
   SessionState.INTERRUPTED,
   SessionState.ERROR,
   SessionState.DISCONNECTED,
+]);
+
+/** A tool event arriving in one of these states is observed but never executed. */
+const TOOL_SKIP_STATES: ReadonlySet<string> = new Set<string>([
+  SessionState.PAUSING,
+  SessionState.PAUSED,
+  SessionState.CANCELLED,
+  SessionState.INTERRUPTED,
+]);
+
+/** A result computed after the run entered one of these states is discarded, never reported. */
+const TOOL_RESULT_REJECT_STATES: ReadonlySet<string> = new Set<string>([
+  ...TOOL_SKIP_STATES,
+  SessionState.SUSPENDED,
 ]);
 
 const SETTLED_STATES: ReadonlySet<string> = new Set<string>([
@@ -243,6 +258,8 @@ export interface CreateSessionOptions extends SessionHooks {
 export interface SessionHooks {
   readonly streamHooks?: readonly StreamHook[];
   readonly sessionHooks?: readonly SessionHook[];
+  readonly toolHooks?: readonly ToolExecutionHook[];
+  readonly permissionHooks?: readonly PermissionHook[];
 }
 
 export interface ChatOptions {
@@ -258,6 +275,9 @@ export class AgentSession {
   private sessionIdValue: string;
   private readonly streamHooks: readonly StreamHook[];
   private readonly sessionHooks: readonly SessionHook[];
+  /** Internal: session-level hooks, applied after the agent-level ones. */
+  readonly toolHooks: readonly ToolExecutionHook[];
+  readonly permissionHooks: readonly PermissionHook[];
   private events: SessionEventQueue;
   private stateValue: SessionStateValue = SessionState.IDLE;
   private readonly context = new RunContext();
@@ -266,10 +286,13 @@ export class AgentSession {
   private closed = false;
   private toolCancellation = { cancelled: false };
   private runAbort = new AbortController();
+  private toolAbort = new AbortController();
+  private readonly toolTasks = new Set<Promise<void>>();
   private concurrencyPending = false;
   private suspensionObserved = false;
-  // Tool dispatch arrives with Phase 4; until then no client tool is offered to the platform.
-  private toolExecutionObserved = false;
+  // Recovery safety: a tool side effect was observed in this run, so an automatic restart
+  // must not replay it (enforced in Phase 5).
+  private toolExecutionObservedValue = false;
   private terminalStreamError: Error | undefined;
 
   constructor(agent: TaiyiAgent, sessionId: string, hooks: SessionHooks = {}) {
@@ -277,6 +300,8 @@ export class AgentSession {
     this.sessionIdValue = sessionId;
     this.streamHooks = hooks.streamHooks ?? [];
     this.sessionHooks = hooks.sessionHooks ?? [];
+    this.toolHooks = hooks.toolHooks ?? [];
+    this.permissionHooks = hooks.permissionHooks ?? [];
     this.events = new SessionEventQueue(agent.eventQueueSize, agent.logger);
   }
 
@@ -294,6 +319,20 @@ export class AgentSession {
 
   get droppedHeartbeats(): number {
     return this.events.droppedHeartbeats;
+  }
+
+  /** Whether the current run received a tool event, executed or not. */
+  get toolExecutionObserved(): boolean {
+    return this.toolExecutionObservedValue;
+  }
+
+  /** Approves a pending ASK decision; unknown or already decided calls return `false`. */
+  approve(callId: string): boolean {
+    return this.agent.tools.approvals.approve(callId);
+  }
+
+  deny(callId: string, reason?: string): boolean {
+    return this.agent.tools.approvals.deny(callId, reason);
   }
 
   /** Starts a run and returns its event stream; the run starts immediately, before iteration. */
@@ -370,6 +409,7 @@ export class AgentSession {
   async interrupt(): Promise<void> {
     this.events.interrupt();
     this.toolCancellation.cancelled = true;
+    this.agent.tools.approvals.denyAll("Execution interrupted", this.sessionIdValue);
     if (this.terminalNotified) {
       return;
     }
@@ -391,6 +431,7 @@ export class AgentSession {
     await this.interrupt();
     this.closed = true;
     this.agent.sessions.remove(this);
+    await this.agent.plugins.closeSession(this.sessionIdValue);
     for (const hook of this.allSessionHooks()) {
       await this.invoke(hook.onClose?.bind(hook, this.sessionIdValue), "Session close hook failed");
     }
@@ -406,6 +447,7 @@ export class AgentSession {
       if (this.concurrencyPending) {
         await this.agent.recheckExecutionConcurrency(this);
       }
+      await this.agent.prepareToolSupply(this, request);
       if (stream.notifyStart) {
         await this.notifyStart();
       }
@@ -445,12 +487,28 @@ export class AgentSession {
                   : new ProtocolError(`Agent error: ${event.errorMessage || "Unknown error"}`);
             }
             if (TOOL_EVENTS.has(event.event)) {
-              this.toolExecutionObserved = true;
+              // The dispatch runs concurrently: a tool awaiting approval must not block the
+              // producer, or a consumer calling approve() or interrupt() would deadlock.
+              watchdog.toolStarted();
+              this.startToolDispatch(event, watchdog);
+              // The approval request must be registered before the consumer observes the event.
+              for (let spin = 0; spin < 8; spin += 1) {
+                if (this.agent.tools.approvals.hasPending(this.sessionIdValue)) {
+                  break;
+                }
+                await new Promise<void>((resolve) => setImmediate(resolve));
+              }
             }
             if (!(await this.events.putEvent(event))) {
               return;
             }
           }
+          if (this.stream !== stream || this.terminalNotified) {
+            return;
+          }
+          // Tool dispatch runs concurrently; in-flight dispatches finish their REST report
+          // before a terminal transition would cancel them.
+          await this.settleToolTasks();
           if (this.stream !== stream || this.terminalNotified) {
             return;
           }
@@ -535,9 +593,11 @@ export class AgentSession {
     this.terminalNotified = false;
     this.terminalStreamError = undefined;
     this.suspensionObserved = false;
-    this.toolExecutionObserved = false;
+    this.toolExecutionObservedValue = false;
     this.runAbort.abort();
     this.runAbort = new AbortController();
+    this.toolAbort.abort();
+    this.toolAbort = new AbortController();
     init.signal?.addEventListener("abort", () => void this.interrupt(), { once: true });
     if (init.signal?.aborted) {
       void this.interrupt();
@@ -595,8 +655,69 @@ export class AgentSession {
     await this.finish(SessionState.DISCONNECTED, reason);
   }
 
+  /** Internal: marks the tool call observed before any concurrent work can run. */
+  noteToolCall(event: StreamEvent): boolean {
+    if (TOOL_SKIP_STATES.has(this.stateValue)) {
+      return false;
+    }
+    this.toolExecutionObservedValue = true;
+    this.stateValue = SessionState.TOOL_CALLING;
+    return TOOL_EVENTS.has(event.event);
+  }
+
+  /** Internal: leaves `tool_calling` once a dispatch settled. */
+  endToolCall(): void {
+    if (this.stateValue === SessionState.TOOL_CALLING) {
+      this.stateValue = SessionState.STREAMING;
+    }
+  }
+
+  /** Internal: aborted when the run's tool dispatches must stop. */
+  get toolAbortSignal(): AbortSignal {
+    return this.toolAbort.signal;
+  }
+
+  /** Internal: the server voided unfinished calls (pause or cancellation checkpoint). */
+  get toolCancellationRequested(): boolean {
+    return this.toolCancellation.cancelled;
+  }
+
+  /** Internal: false once the run can no longer accept a tool result. */
+  get acceptsToolResult(): boolean {
+    return !this.terminalNotified && !TOOL_RESULT_REJECT_STATES.has(this.stateValue);
+  }
+
+  private startToolDispatch(event: StreamEvent, watchdog: StreamIdleWatchdog): void {
+    const task = this.runToolDispatch(event, watchdog);
+    this.toolTasks.add(task);
+    void task.then(() => this.toolTasks.delete(task));
+  }
+
+  private async runToolDispatch(event: StreamEvent, watchdog: StreamIdleWatchdog): Promise<void> {
+    try {
+      const flowId = await this.agent.resolveFlowId();
+      await this.agent.dispatchToolEvent(this, event, flowId);
+    } catch (error) {
+      // Protocol-level failures (invalid tool event, report failure) end the run.
+      if (!this.terminalNotified && !this.toolAbortSignal.aborted) {
+        this.agent.logger.error(`Tool dispatch failed for session ${this.sessionIdValue}`, {
+          error: redact(String(error)),
+        });
+        await this.fail(error);
+      }
+    } finally {
+      watchdog.toolFinished();
+    }
+  }
+
+  private async settleToolTasks(): Promise<void> {
+    await Promise.allSettled([...this.toolTasks]);
+  }
+
   private stopLocal(state: SessionStateValue, reason: string): void {
     this.terminalNotified = true;
+    this.agent.tools.approvals.denyAll(reason, this.sessionIdValue);
+    this.cancelToolDispatch();
     this.stateValue = state;
     this.context.nextRecoveryGeneration();
     this.runAbort.abort();
@@ -609,6 +730,7 @@ export class AgentSession {
     this.terminalNotified = true;
     this.stateValue = state;
     if (state !== SessionState.PAUSED && state !== SessionState.SUSPENDED) {
+      this.cancelToolDispatch();
       await this.notifyFinish();
     }
     await this.notifyStreamClose(reason);
@@ -620,6 +742,8 @@ export class AgentSession {
     const failure = asLicenseError(error);
     this.terminalNotified = true;
     this.stateValue = SessionState.ERROR;
+    this.agent.tools.approvals.denyAll("Session execution failed", this.sessionIdValue);
+    this.cancelToolDispatch();
     await this.notifyStreamError(failure);
     await this.notifyFinish();
     await this.notifyStreamClose(String(failure));
@@ -673,7 +797,13 @@ export class AgentSession {
     }
   }
 
+  private cancelToolDispatch(): void {
+    this.toolCancellation.cancelled = true;
+    this.toolAbort.abort(new ToolExecutionError("Tool dispatch cancelled"));
+  }
+
   private async notifyFinish(): Promise<void> {
+    await this.agent.plugins.finishSession(this.sessionIdValue);
     for (const hook of this.allSessionHooks()) {
       await this.invoke(
         hook.onFinish?.bind(hook, this.sessionIdValue),
@@ -691,7 +821,8 @@ export class AgentSession {
     }
   }
 
-  private notifyStreamError(error: unknown): Promise<void> {
+  /** Internal: the agent reports a failed tool result here. */
+  notifyStreamError(error: unknown): Promise<void> {
     return this.notifyStreamHook("onError", "Stream error hook failed", error);
   }
 
