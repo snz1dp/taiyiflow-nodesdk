@@ -2,7 +2,7 @@
 
 ## 开发环境
 
-要求 Node.js 22 及以上。安装依赖后使用 `npm run check` 作为完整质量门禁，其余命令见 [README.md](README.md#开发) 与 AGENTS.md。
+要求 Node.js 22 及以上。安装依赖后使用 `npm run check` 作为完整质量门禁，其余命令见 [README.md](README.md#开发) 与 AGENTS.md；仓库根目录的 `Makefile` 提供同名入口，`make help` 列出全部目标。
 
 ## 质量门禁
 
@@ -22,7 +22,7 @@
 - 只在系统边界做校验；定时器、连接与子进程必须有明确所有者并在关闭时清理。
 - 日志、异常与诊断输出中的令牌和凭证头必须脱敏。
 - `docs/api-reference.md` 由 `npm run docs:api` 生成，不要手工修改；新增或修改公开 API 后重新生成。
-- `docs/handbook.md` 的代码块只引用真实存在的导出，示例只从环境变量读取配置。
+- `docs/` 是 VitePress 文档站点，各页面的代码块只引用真实存在的导出，示例只从环境变量读取配置；新增页面后加入 `docs/.vitepress/config.mjs` 的侧栏或导航。
 
 ## 提交与拉取请求
 

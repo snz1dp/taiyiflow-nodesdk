@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：Phase 0–Phase 10 已完成（离线），尚未在真实平台上联调。** 开发手册见 [docs/handbook.md](docs/handbook.md)，由代码生成的 API 参考见 [docs/api-reference.md](docs/api-reference.md)。`TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。`DigitalWorker` 可以常驻接收平台任务，经身份校验、审批与状态回报执行，并支持受控子任务。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
+**当前状态：Phase 0–Phase 10 已完成（离线），尚未在真实平台上联调。** 开发文档见 [docs/](docs/index.md)（VitePress 站点，入口为[快速开始](docs/getting-started.md)），由代码生成的 API 参考见 [docs/api-reference.md](docs/api-reference.md)。`TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。`DigitalWorker` 可以常驻接收平台任务，经身份校验、审批与状态回报执行，并支持受控子任务。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
 
 ## 已实现（Phase 1）
 
@@ -380,9 +380,20 @@ npm run test:stress       # 长期运行与资源泄漏测试，约 2–3 分钟
 npm run bench             # 离线基准，结果记录在 benchmarks/RESULTS.md
 npm run check             # lint、格式、类型、测试、构建与打包冒烟
 npm run docs:api          # 由 dist 的类型声明重新生成 docs/api-reference.md
+make sbom                # 构建并生成 CycloneDX SBOM 到 dist/sbom.cdx.json
 ```
 
-`docs/api-reference.md` 是生成文件，不要手工修改；CI 会校验它与代码一致。`docs/handbook.md` 的代码块中引用的导出由契约测试核对。
+仓库根目录的 `Makefile` 为这些命令提供同名入口，目标名与 Python SDK 的 Makefile 一致；`make help` 列出全部目标。
+
+`docs/api-reference.md` 是生成文件，不要手工修改；CI 会校验它与代码一致。`docs/` 下各页面的代码块只引用真实存在的导出，示例只从环境变量读取配置。文档站点在 `docs/` 内单独安装依赖：
+
+```bash
+npm --prefix docs install
+npm run docs:site:dev     # 本地预览文档站点，地址带上下文目录 /taiyi/nodesdk/docs/
+npm run docs:site:build   # 构建到 docs/.vitepress/dist，默认上下文目录 /taiyi/nodesdk/docs/
+```
+
+对应的 Make 目标是 `make docs-init`、`make docs-dev`、`make docs-build`、`make docs-build-gh` 与 `make docs-preview`。
 
 `tests/fixtures` 保存与 Python SDK 共用的协议样本副本。
 

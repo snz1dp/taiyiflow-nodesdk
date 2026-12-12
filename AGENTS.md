@@ -23,7 +23,7 @@
 3. 桌面端执行控制与工具运行时可参考 `../taiyiflow-electron`，但不能越过后端协议。
 4. 文档或注释与代码冲突时，先核查并在计划中登记差异，不得选择更方便实现的一种静默通过。
 
-当前基线：Python SDK `2fa0d24`、Java SDK `8ec6e70`、后端 `8006605956`。
+当前基线：Python SDK `9bc5dfd`、Java SDK `23d92aa`、后端 `58b3d6b66`（2026-12-12 更新，增量核对结论登记在计划第 2.2 节）。
 
 修改协议模型、事件常量或端点时，必须同步更新契约 fixtures、对照测试和相关文档。
 
@@ -56,11 +56,15 @@ npm run test:stress       # 长期运行与资源泄漏测试，约 2–3 分钟
 npm run bench             # 离线基准，结果记录在 benchmarks/RESULTS.md
 npm run audit             # 依赖审计，存在 critical 漏洞时失败
 npm run docs:api          # 由 dist 的类型声明生成 docs/api-reference.md
+npm run docs:site:dev     # 本地预览文档站点，地址带上下文目录 /taiyi/nodesdk/docs/
+npm run docs:site:build   # 构建文档站点，默认上下文目录 /taiyi/nodesdk/docs/
 ```
+
+`Makefile` 是上述脚本的同名入口（目标名与 Python SDK 的 Makefile 一致，`make help` 列出全部目标），其中 `make sbom` 单独生成 CycloneDX SBOM 到 `dist/sbom.cdx.json`。
 
 `tests/fixtures` 保存与 Python SDK 共用的协议样本副本，修改协议样本时同步核对兄弟仓库，测试运行时不得读取兄弟仓库。
 
-`docs/api-reference.md` 是生成文件，不得手工修改；新增或修改公开 API 后运行 `npm run docs:api` 重新生成，CI 会校验它与代码一致。`docs/handbook.md` 的代码块只引用真实存在的导出，由契约测试核对。
+`docs/` 是 VitePress 文档站点（在 `docs/` 内单独安装依赖），其中 `docs/api-reference.md` 是生成文件，不得手工修改；新增或修改公开 API 后运行 `npm run docs:api` 重新生成，CI 会校验它与代码一致。文档契约测试覆盖 `docs/` 下全部页面：代码块只引用真实存在的导出，页面间链接与锚点必须有效，每个页面都要列入站点侧栏或导航。
 
 新增或修改代码时，至少运行受影响测试及静态检查；发布前运行完整质量门禁，并在干净目录安装打包产物做冒烟。真实后端与第三方系统联调由使用方执行，不擅自启动、部署或修改外部服务。
 

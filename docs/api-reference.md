@@ -9,7 +9,7 @@
 - 子路径 `taiyiflow-sdk/otel`：可选的 OpenTelemetry 适配器，需要自行安装 `@opentelemetry/api`。
 - 子路径 `taiyiflow-sdk/browser`：可选浏览器能力的类型与运行时，需要自行安装 `playwright-core`。
 
-模块路径为 `src/` 下的源文件，符号在模块内按导出顺序排列。用法与示例见[开发手册](handbook.md)。
+模块路径为 `src/` 下的源文件，符号在模块内按导出顺序排列。用法与示例见[文档站](index.md)的各篇指南，按主题查找符号见 [API 索引](api.md)。
 
 ## 模块索引
 

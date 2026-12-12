@@ -8,3 +8,5 @@ tests/fixtures/
 logs/
 dist-bench/
 docs/api-reference.md
+docs/.vitepress/cache/
+docs/.vitepress/dist/

@@ -6,6 +6,7 @@ dist/
 dist-tarball/
 dist-bench/
 *.tsbuildinfo
+docs/.vitepress/cache/
 
 # Test and coverage
 coverage/

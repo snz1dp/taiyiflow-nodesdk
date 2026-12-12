@@ -9,7 +9,8 @@
 ### 文档
 
 - 2026-12-12：制定实施计划（基线、协议清单、Phase 0–10 与决策点 D1–D9），落地 AGENTS.md、README.md、LICENSE、CONTRIBUTING.md、SECURITY.md 等基础文件。
-- 2026-12-12：新增中文开发手册 `docs/handbook.md`（安装、会话、执行控制、Hook、工具与权限、SKILL、MCP、浏览器工具、REST 能力客户端、数字员工、协同与定时任务、日志与可观测性、部署与发布、协议参考、故障排查、从 Python/Java 迁移、已知限制）与由代码生成的 API 参考 `docs/api-reference.md`；README、CONTRIBUTING.md 与 SECURITY.md 同步为已实现状态。
+- 2026-12-12：新增中文开发文档与由代码生成的 API 参考 `docs/api-reference.md`；README、CONTRIBUTING.md 与 SECURITY.md 同步为已实现状态。
+- 2026-12-12：文档改为 VitePress 站点（结构与 Python SDK 的文档一致）：单篇手册拆分为入门、核心能力、数字员工与协同、集成与部署、参考五个分组的 19 篇页面，新增本地搜索、导航折叠与图表放大预览，并移除 `docs/handbook.md`。新增 `npm run docs:site:dev` 与 `npm run docs:site:build`；文档契约测试改为覆盖 `docs/` 下全部页面。新增工作流 `.github/workflows/docs.yml`，推送到 GitHub 仓库的 `main` 后构建并发布到 GitHub Pages。新增根目录 `Makefile`：npm 脚本的同名入口，目标名与 Python SDK 的 Makefile 一致，另有独立的 `make sbom`。文档站点的默认上下文目录改为 `/taiyi/nodesdk/docs/`（与 Python、Java SDK 同一风格），GitHub Pages 构建仍为 `/taiyiflow-nodesdk/`。
 
 ### 变更
 
