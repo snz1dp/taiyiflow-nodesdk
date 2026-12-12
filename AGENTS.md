@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-本仓库处于 **Phase 0（协议核查与工程骨架）实施阶段**，其余阶段尚未开始。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」。
+本仓库 **Phase 0（协议核查与工程骨架）已完成（离线）**，Phase 1–10 尚未开始，包根暂时没有可用的公共 API。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节。
 
 实施以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为唯一权威总计划，应随实际进度更新计划状态，不得仅修改 README 宣称功能已完成或通过真实验收。
 
@@ -41,17 +41,20 @@
 
 ## 常用命令
 
-以下为计划确定的工程标准入口，Phase 0 建立工程骨架后方可执行；届时按实际脚本名更新本节。
-
 ```bash
 npm install
 npm test                # 单元与契约测试，默认不含集成测试
+npm run test:coverage
 npm run test:integration  # 仅在真实环境变量与后端就绪后使用
 npm run lint
-npm run format:check
+npm run format          # 格式化；format:check 只检查
 npm run typecheck
 npm run build
+npm run smoke:pack      # 在临时目录安装打包产物并验证可导入
+npm run check           # 完整质量门禁：以上全部
 ```
+
+`tests/fixtures` 保存与 Python SDK 共用的协议样本副本，修改协议样本时同步核对兄弟仓库，测试运行时不得读取兄弟仓库。
 
 新增或修改代码时，至少运行受影响测试及静态检查；发布前运行完整质量门禁，并在干净目录安装打包产物做冒烟。真实后端与第三方系统联调由使用方执行，不擅自启动、部署或修改外部服务。
 

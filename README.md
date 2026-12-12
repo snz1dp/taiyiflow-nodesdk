@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：计划阶段。** 实施计划与工程基础文件已就绪，尚未开始代码实施。下文的能力、安装方式与示例均为目标设计，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准，实际 API 以 Phase 1 冻结后的签名为准。
+**当前状态：Phase 0 已完成，尚无可用 API。** 实施计划、协议核查、工程骨架、契约 fixtures 与 CI 已就绪，`taiyiflow-sdk` 包根暂未导出任何符号。下文的能力与示例均为目标设计，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准，实际 API 以 Phase 1 确定后的签名为准。
 
 ## 目标特性
 
@@ -42,7 +42,16 @@ try {
 
 ## 开发
 
-工程骨架在实施计划的 Phase 0 建立，届时本节将补充安装、测试、静态检查与构建命令。
+要求 Node.js 22 及以上。
+
+```bash
+npm install
+npm test                  # 单元与契约测试
+npm run test:integration  # 需要真实后端，默认跳过
+npm run check             # lint、格式、类型、测试、构建与打包冒烟
+```
+
+`tests/fixtures` 保存与 Python SDK 共用的协议样本副本。
 
 ## 安全与可靠性边界（目标）
 

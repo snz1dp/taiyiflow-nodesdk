@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；工程基础文件已落地，Phase 0 进行中。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 已完成（离线），Phase 1 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -24,13 +24,13 @@
 
 ## 2. 基线
 
-| 仓库 | 基线提交 | 角色 | 说明 |
-| --- | --- | --- | --- |
-| `taiyiflow-pythonsdk` | `2fa0d24` | 主要移植来源 | 工作区干净；计划 Phase 0–28 全部离线完成，最近一次门禁记录为 1490 passed |
-| `taiyiflow-javasdk` | `8ec6e70` | 语义仲裁 | 多模块（core/worker/collaboration/plugins/browser/spring-boot-starter） |
-| `taiyiflow-dev` | `8006605956` | 协议权威 | 路由、schema、事件、关闭码、执行控制与协同封套以此为准 |
-| `taiyiflow-jssdk` | `5f2c36a` | 边界参照 | 浏览器前端 SDK（npm 包名 `taiyiflow`，UMD/ESM），与本仓库定位不同，见 D9 |
-| `taiyiflow-electron` | — | 语义参照 | 执行控制与工具运行时语义的仲裁方，不能越过后端协议 |
+| 仓库                  | 基线提交     | 角色         | 说明                                                                     |
+| --------------------- | ------------ | ------------ | ------------------------------------------------------------------------ |
+| `taiyiflow-pythonsdk` | `2fa0d24`    | 主要移植来源 | 工作区干净；计划 Phase 0–28 全部离线完成，最近一次门禁记录为 1490 passed |
+| `taiyiflow-javasdk`   | `8ec6e70`    | 语义仲裁     | 多模块（core/worker/collaboration/plugins/browser/spring-boot-starter）  |
+| `taiyiflow-dev`       | `8006605956` | 协议权威     | 路由、schema、事件、关闭码、执行控制与协同封套以此为准                   |
+| `taiyiflow-jssdk`     | `5f2c36a`    | 边界参照     | 浏览器前端 SDK（npm 包名 `taiyiflow`，UMD/ESM），与本仓库定位不同，见 D9 |
+| `taiyiflow-electron`  | —            | 语义参照     | 执行控制与工具运行时语义的仲裁方，不能越过后端协议                       |
 
 参考顺序：
 
@@ -44,39 +44,39 @@
 
 Python SDK 源码约 1.9 万行（不含测试、示例与文档），测试 1490 例。按模块的大致分布如下，用于安排阶段次序，不作为工作量承诺：
 
-| 模块群 | Python 主要文件 | 约行数 | 复杂度要点 |
-| --- | --- | --- | --- |
-| 会话与智能体 | `session.py`、`agent.py`、`models.py`、`watchdog.py`、`session_lease.py` | 3900 | 状态机、恢复、挂起、网络冻结、并发配额 |
-| Worker | `worker/*.py`、`worker_entry.py` | 4900 | 认证换牌、任务对账、子任务、todo/通知、CLI 与配置 |
-| 协同 | `collaboration/*.py` | 1350 | WS 封套、重连、补投、Schedule 回调 |
-| 传输与能力面 | `transport/*.py` | 3400 | REST/WS/SSE、能力客户端、挂起回填 |
-| 插件与工具链 | `plugins/*.py`、`tools/*.py` | 4400 | File/Search/Shell、进程、媒体、调度、Outbox、对账 |
-| 安全 | `security/*.py` | 1900 | 命令守卫、权限门控、shell 结构化分析 |
-| 技能与 MCP | `skills/*.py`、`mcp/*.py` | 2500 | SKILL 供应/同步、HTTP 与 stdio MCP |
-| 浏览器 | `browser/*.py` | 1300 | Chromium 运行时、网络策略、登录页探测 |
+| 模块群       | Python 主要文件                                                          | 约行数 | 复杂度要点                                        |
+| ------------ | ------------------------------------------------------------------------ | ------ | ------------------------------------------------- |
+| 会话与智能体 | `session.py`、`agent.py`、`models.py`、`watchdog.py`、`session_lease.py` | 3900   | 状态机、恢复、挂起、网络冻结、并发配额            |
+| Worker       | `worker/*.py`、`worker_entry.py`                                         | 4900   | 认证换牌、任务对账、子任务、todo/通知、CLI 与配置 |
+| 协同         | `collaboration/*.py`                                                     | 1350   | WS 封套、重连、补投、Schedule 回调                |
+| 传输与能力面 | `transport/*.py`                                                         | 3400   | REST/WS/SSE、能力客户端、挂起回填                 |
+| 插件与工具链 | `plugins/*.py`、`tools/*.py`                                             | 4400   | File/Search/Shell、进程、媒体、调度、Outbox、对账 |
+| 安全         | `security/*.py`                                                          | 1900   | 命令守卫、权限门控、shell 结构化分析              |
+| 技能与 MCP   | `skills/*.py`、`mcp/*.py`                                                | 2500   | SKILL 供应/同步、HTTP 与 stdio MCP                |
+| 浏览器       | `browser/*.py`                                                           | 1300   | Chromium 运行时、网络策略、登录页探测             |
 
 ## 3. 技术选型与包结构
 
 D1–D9 已于 2026-12-12 按建议定案，下表为定案后的技术选型；决策依据与被否选项见第 10 节。
 
-| 项目 | 定案 | 决策点 |
-| --- | --- | --- |
-| 运行时 | Node.js 22 及以上（当前维护中的 LTS） | D2 |
-| 语言 | TypeScript，`strict` 全开；源码 ESM，使用 `node:` 协议前缀导入内置模块 | — |
-| 分发 | npm 包，版本从 `0.1.0` 起，0.x 阶段 minor 可含破坏性变更 | D1 |
-| 模块格式 | 仅 ESM（`"type": "module"`），带类型声明的双入口条件导出 | D2 |
-| 包结构 | 单包，按子路径导出可选能力（`/worker`、`/browser`、`/otel`） | D3 |
-| HTTP / SSE | Node 内置 `fetch` 流式读取，自行严格解析 SSE 帧；不引入 HTTP 框架 | — |
-| WebSocket | `ws`（握手需要自定义 `Authorization` 头） | D5 |
-| 数据模型 | `zod` 定义线上 schema，出站字段拼写校验、入站前向兼容 | D4 |
-| 取消与清理 | `AbortSignal` 贯穿取消与超时；资源提供幂等 `close()`，不依赖隐式全局状态 | — |
-| 进程 | `child_process.spawn`，`shell: false`；POSIX 进程组与进程树清理 | — |
-| 凭证加密 | Node 内置 `crypto` 的 AES-256-GCM；主密钥来自环境变量或权限 0600 的密钥文件 | — |
-| 浏览器 | `playwright-core` 作为可选同伴依赖，使用方自备 Chromium | D7 |
-| MCP | 自行实现 Streamable HTTP 与 stdio 客户端 | D6 |
-| 测试 | Vitest；本地假 WS/SSE/REST 服务；`@types/ws` 等类型齐全 | D8 |
-| 静态检查 | `tsc --noEmit`、ESLint（含 `@typescript-eslint` 推荐规则）、Prettier | D8 |
-| 可观测性 | 可注入 logger；OpenTelemetry 作为可选子路径，核心包不依赖 | — |
+| 项目       | 定案                                                                        | 决策点 |
+| ---------- | --------------------------------------------------------------------------- | ------ |
+| 运行时     | Node.js 22 及以上（当前维护中的 LTS）                                       | D2     |
+| 语言       | TypeScript，`strict` 全开；源码 ESM，使用 `node:` 协议前缀导入内置模块      | —      |
+| 分发       | npm 包，版本从 `0.1.0` 起，0.x 阶段 minor 可含破坏性变更                    | D1     |
+| 模块格式   | 仅 ESM（`"type": "module"`），带类型声明的双入口条件导出                    | D2     |
+| 包结构     | 单包，按子路径导出可选能力（`/worker`、`/browser`、`/otel`）                | D3     |
+| HTTP / SSE | Node 内置 `fetch` 流式读取，自行严格解析 SSE 帧；不引入 HTTP 框架           | —      |
+| WebSocket  | `ws`（握手需要自定义 `Authorization` 头）                                   | D5     |
+| 数据模型   | `zod` 定义线上 schema，出站字段拼写校验、入站前向兼容                       | D4     |
+| 取消与清理 | `AbortSignal` 贯穿取消与超时；资源提供幂等 `close()`，不依赖隐式全局状态    | —      |
+| 进程       | `child_process.spawn`，`shell: false`；POSIX 进程组与进程树清理             | —      |
+| 凭证加密   | Node 内置 `crypto` 的 AES-256-GCM；主密钥来自环境变量或权限 0600 的密钥文件 | —      |
+| 浏览器     | `playwright-core` 作为可选同伴依赖，使用方自备 Chromium                     | D7     |
+| MCP        | 自行实现 Streamable HTTP 与 stdio 客户端                                    | D6     |
+| 测试       | Vitest；本地假 WS/SSE/REST 服务；`@types/ws` 等类型齐全                     | D8     |
+| 静态检查   | `tsc --noEmit`、ESLint（含 `@typescript-eslint` 推荐规则）、Prettier        | D8     |
+| 可观测性   | 可注入 logger；OpenTelemetry 作为可选子路径，核心包不依赖                   | —      |
 
 核心依赖保持最小。标「—」的条目属于 Node 平台的直接推论（例如握手鉴权头、流式读取），不单列决策点；如有异议可在拍板时一并提出。
 
@@ -152,24 +152,24 @@ try {
 
 ### 4.2 命名映射
 
-| Python / Java | Node 目标 API | 语义 |
-| --- | --- | --- |
-| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)` | 构造时校验必填配置 |
-| `agent.session()` / `newSession()` | `agent.createSession({ sessionId? })` | 新建隔离会话，可指定 `sessionId` |
-| `chat(...)` | `chat(input, options?)` | 返回 `AsyncIterable<StreamEvent>` |
-| `on_stream()` / `onStream()` | `onStream()` | 注册流 Hook |
-| `on_tool()` / `onToolExecution()` | `onToolExecution()` | 注册工具 Hook |
-| `on_permission()` / `onPermission()` | `onPermission()` | 注册权限 Hook |
-| `on_session()` / `onLifecycle()` | `onLifecycle()` | 注册会话 Hook |
-| `pause()` / `cancel()` | 同名异步方法 | 服务端执行控制 |
-| `attach()` / `resume()` | 同名方法，返回事件流 | 重接原执行或检查点，不主动新建 run |
-| `retry()` / `repeat()` | 同名方法，返回事件流 | 明确创建新 run |
-| `approve()` / `deny()` | 同名同步方法，返回 `boolean` | 裁决本地待审批工具；未知或重复回执返回 `false` |
-| `interrupt()` | 同名方法 | 仅取消本地执行与流资源 |
-| `wait(timeout=None)` | `wait({ timeoutMs?, signal? })` | 等待会话结束 |
-| `aclose()` / `shutdown()` | `close()` | 幂等释放资源 |
-| `worker.start()` / `aclose()` | `start()` / `stop()` | 明确生命周期与资源所有权 |
-| `flow_adapter=` | `flowAdapter` | 定制新执行首帧的回调，attach/resume 不经过 |
+| Python / Java                              | Node 目标 API                         | 语义                                           |
+| ------------------------------------------ | ------------------------------------- | ---------------------------------------------- |
+| `TaiyiAgent(...)` / `TaiyiAgent.builder()` | `new TaiyiAgent(options)`             | 构造时校验必填配置                             |
+| `agent.session()` / `newSession()`         | `agent.createSession({ sessionId? })` | 新建隔离会话，可指定 `sessionId`               |
+| `chat(...)`                                | `chat(input, options?)`               | 返回 `AsyncIterable<StreamEvent>`              |
+| `on_stream()` / `onStream()`               | `onStream()`                          | 注册流 Hook                                    |
+| `on_tool()` / `onToolExecution()`          | `onToolExecution()`                   | 注册工具 Hook                                  |
+| `on_permission()` / `onPermission()`       | `onPermission()`                      | 注册权限 Hook                                  |
+| `on_session()` / `onLifecycle()`           | `onLifecycle()`                       | 注册会话 Hook                                  |
+| `pause()` / `cancel()`                     | 同名异步方法                          | 服务端执行控制                                 |
+| `attach()` / `resume()`                    | 同名方法，返回事件流                  | 重接原执行或检查点，不主动新建 run             |
+| `retry()` / `repeat()`                     | 同名方法，返回事件流                  | 明确创建新 run                                 |
+| `approve()` / `deny()`                     | 同名同步方法，返回 `boolean`          | 裁决本地待审批工具；未知或重复回执返回 `false` |
+| `interrupt()`                              | 同名方法                              | 仅取消本地执行与流资源                         |
+| `wait(timeout=None)`                       | `wait({ timeoutMs?, signal? })`       | 等待会话结束                                   |
+| `aclose()` / `shutdown()`                  | `close()`                             | 幂等释放资源                                   |
+| `worker.start()` / `aclose()`              | `start()` / `stop()`                  | 明确生命周期与资源所有权                       |
+| `flow_adapter=`                            | `flowAdapter`                         | 定制新执行首帧的回调，attach/resume 不经过     |
 
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
@@ -188,9 +188,9 @@ try {
 
 ### 5.1 对话与 REST
 
-- WS：`/api/v1/run/{flow_id}/websocket`，鉴权使用 `Authorization: Bearer` 握手头，不再使用 `__TOKEN__` query；路径段必须正确编码。
+- WS：`/api/v1/run/{flow_id_or_name}/websocket`，路径段接受 Flow ID 或名称，必须正确编码。握手鉴权只读取请求头，后端不消费 `__TOKEN__` query；经融合网关时使用 `Authorization: Bearer`，直连后端时使用 `Authorization: Bearer tyac-…` 或 `X-Taiyi-Principal-Credential` 头。
 - 建连后 10 秒内发送首帧；首帧覆盖 `ChatRequest` 的全部线上字段。首帧之后服务端不再读取对话 WS，工具结果禁止经 WS 回传。
-- SSE：`POST /api/v1/run/{flow_id}/stream`，支持 `event:`、多行 `data:`、封套 JSON、EOF 与错误响应，读取 `X-TaiyiFlow-Session-id`。
+- SSE：`POST /api/v1/run/{flow_id_or_name}/stream`，支持 `event:`、多行 `data:`、封套 JSON、EOF 与错误响应，读取 `X-TaiyiFlow-Session-id`。
 - `/api/v1/config` 的 `stream_protocol` 决定 AUTO 协议；显式配置优先，WS 连接失败按配置回退 SSE，不得在活跃执行中盲目切换并重复产生副作用。
 - 事件常量完整覆盖 `message`、`heartbeat`、`error`、`close`、`custom`、`bytes`、`tool_call`、`file_written`、`client_tool`、`mcp_tool`、`built_in`。
 - 工具结果只走 `POST /api/v1/agents/client/call/result`。
@@ -230,7 +230,8 @@ try {
 
 ### 5.5 协同与 DigitalWorker
 
-- 协同 WS 默认关闭；启用后连接 `/api/v1/agents/client/websocket`，使用 `{type,event,payload}` 封套，握手传 client/device/instance 信息并等待 `connection.ready`，无 register 首帧。
+- 协同 WS 默认关闭；启用后连接 `/api/v1/agents/client/websocket`。服务端先 accept，握手校验失败时以 `connection.error` 封套返回后关闭。握手参数可经请求头或 query 传递：`client-id` 与 `device-id` 至少提供一个，`connection-role` 默认 `collaboration_worker`（`primary_cli` 必须提供 `instance-id`），`session-id` 缺省由服务端生成，`device-type` 默认 `web`。
+- 协同封套为 `{type,event,payload}`，可附加顶层 metadata 字段；`type` 取 `collaboration` 或 `primary_cli`。客户端上报的 `task.ack`、`task.status`、`task.result`、`task.error` 必须带 `task_id`，否则按 invalid envelope 拒绝。握手无 register 首帧，等待 `connection.ready`。
 - 实现心跳、入站静默检测、有界重连、任务下发/取消/快照、release push、session update 和踢出处理。
 - Worker 默认把 remote/dialogue/schedule/todo 任务路由到 flow 会话，自定义 task handler 优先；同 flow + session 串行执行。
 - Worker 身份、角色、能力与认证主体绑定由使用方 SPI 校验或登记，SDK 不绕过第三方身份治理。
@@ -242,17 +243,34 @@ try {
 - 同一 workerId 仅单实例运行；SDK 不引入主备、选举或 fencing。
 - 受控子任务保持 request mode 只能持平或降级、能力快照冻结、MCP 敏感配置不入快照、批量结果按索引聚合、创建响应丢失先查询再决定是否重试。
 
+### 5.6 Phase 0 核查差异登记
+
+以下为 2026-12-12 对照后端 `8006605956` 的核查结论，与 Python 清单不一致之处已同步更正到 5.1 与 5.5。
+
+| 项                   | 核查结论                                                                                                                                                             | 处理                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 对话路由路径参数     | WS、SSE、非流式与 metadata 路由的路径参数均为 `flow_id_or_name`，接受 Flow ID 或名称                                                                                 | 已更正 5.1；SDK 按路径段编码后原样传递，不解析名称                     |
+| 对话 WS 握手鉴权     | 只读取请求头，后端没有 `__TOKEN__` query 的消费方                                                                                                                    | 已更正 5.1                                                             |
+| 首帧 `client_type`   | 仅接受 `web`、`device`、`cli`、`desktop`，其他取值被拒绝                                                                                                             | Phase 2 对照 Python 实际取值后定稿                                     |
+| 对话 WS 关闭码       | `4000`、`4001`、`4002`、`4003`、`4004`、`4009`、`4029`（session_concurrency_exceeded）与 `1012`；Python `CloseCode` 缺 `4029`                                        | Node 关闭码模型补齐 `4029`                                             |
+| 流式事件名           | 未定位到集中的事件名常量；`tool_type` 枚举含 `client_tool`、`mcp_tool`、`built_in`                                                                                   | 以契约 fixtures 为准，Phase 2 实现解析器前逐项定位后端发送点           |
+| 协同 WS 握手与封套   | 见 5.5                                                                                                                                                               | 已补充到 5.5                                                           |
+| 协同接入凭证         | `X-Taiyi-Principal-Credential`（网关透传）或直连 `Authorization: Bearer tyac-…`；可用于白名单前缀内的 REST，`/run/tool-calls/` 一律拒绝                              | Phase 8 按 REST 白名单设计；工具回填不得使用接入凭证                   |
+| 协同 REST            | 没有单条调度运行记录的查询路由；主体路由为列表、`/todos`、`/notices`、`/{id}/notification-policy`（GET、PUT）、`/{id}/credential`（GET、POST）与 `/credential/reset` | 与 Python 一致                                                         |
+| 通知列表             | `/client/notifications/recent` 使用 `limit`（1–100，默认 100）、`offset` 与 `tab`，无游标分页                                                                        | Phase 6 按 `limit`/`offset` 实现                                       |
+| persistentToken 换牌 | `/xeai/sso/salt` 与 `/xeai/sso` 由慧码至一统一身份认证服务提供，不在 TaiyiFlow 后端仓库内，后端代码无法核查                                                          | Phase 8 按 Python 的 salt → 签名 → `access_token` 流程实现，联调时验证 |
+
 ## 6. 分阶段实施
 
 状态取值：待实施 / 进行中 / 待联调 / 已完成。「离线完成」与「待联调」同义（离线退出条件已满足，真实平台验收项待使用方执行）。只有代码、测试和文档均达到退出条件才可标记已完成。
 
 ### Phase 0 — 协议核查与工程骨架
 
-- 状态：待实施（依赖 D1–D9 拍板）。
-- 按第 5 节清单对后端 `8006605956` 逐条复核路由、请求与响应 schema、事件常量、关闭码与协同封套，登记与 Python 清单的差异。已知待核实项：后端流式与非流式路由的路径参数名为 `flow_id_or_name`，需确认对话 WS 是否同样接受 Flow 名称，以及 SDK 是否暴露该能力。
-- 建立 `package.json`、`tsconfig.json`、子路径导出、Vitest、ESLint、Prettier 配置与 CI 骨架。
-- 从 Python 仓复制契约 fixtures（`chat_request_full.json`、`stream_events/*.json` 等）到 `tests/fixtures`，作为跨 SDK 共用的协议样本；仓库内保存副本，不在测试运行时读取兄弟仓库。
-- 准备集成测试的环境变量约定与默认跳过规则。
+- 状态：已完成（离线）。
+- 已按第 5 节清单对后端 `8006605956` 复核路由、请求与响应 schema、关闭码与协同封套，差异与处理登记在 5.6。
+- 已建立 `package.json`、`tsconfig.json`、子路径导出、Vitest、ESLint、Prettier 配置与 CI 骨架；`npm run check` 为完整质量门禁。
+- 已从 Python 仓复制契约 fixtures（`chat_request_full.json`、`stream_events/*.json` 等）到 `tests/fixtures`，作为跨 SDK 共用的协议样本；仓库内保存副本，不在测试运行时读取兄弟仓库。`tests/contract/fixtures.test.ts` 校验样本结构。
+- 已准备集成测试的环境变量约定与默认跳过规则（`npm run test:integration`）。
 - 退出条件：空包可安装、类型检查与测试命令可执行；空实现不伪装成功；协议差异已记录并消除歧义。
 
 ### Phase 1 — 模型、异常、配置与 Hook 契约
@@ -339,12 +357,12 @@ try {
 
 ## 7. 里程碑与优先级
 
-| 里程碑 | 包含阶段 | 可交付能力 |
-| --- | --- | --- |
-| M1 核心对话 | 0–3 | 可安装的包、WS/SSE 流式对话、多会话、Hook 观察、资源管理 |
-| M2 工具化 Agent | 4–7 | 工具、审批、插件、执行恢复与挂起、REST 全集、技能、媒体、MCP、协同 |
-| M3 数字员工 | 8–9 | Worker、认证、任务对账、受控子任务、CLI、可选浏览器 |
-| M4 发布候选 | 10 | 全量质量门禁、文档、部署、真实联调记录、可安装发布物 |
+| 里程碑          | 包含阶段 | 可交付能力                                                         |
+| --------------- | -------- | ------------------------------------------------------------------ |
+| M1 核心对话     | 0–3      | 可安装的包、WS/SSE 流式对话、多会话、Hook 观察、资源管理           |
+| M2 工具化 Agent | 4–7      | 工具、审批、插件、执行恢复与挂起、REST 全集、技能、媒体、MCP、协同 |
+| M3 数字员工     | 8–9      | Worker、认证、任务对账、受控子任务、CLI、可选浏览器                |
+| M4 发布候选     | 10       | 全量质量门禁、文档、部署、真实联调记录、可安装发布物               |
 
 实施顺序默认 M1 → M2 → M3 → M4。每个里程碑先交付可验证闭环，再扩展下一层；不在核心会话尚未稳定时并行堆叠 Worker 功能。Phase 9 可在 Phase 4 之后与 Phase 5–8 并行，但不得先于 M3 验收发布。
 
@@ -370,38 +388,38 @@ try {
 
 真实后端和第三方系统联调由使用方执行，SDK 仓库不额外搭建持久测试服务。集成测试通过 `TAIYIFLOW_BASE_URL`、`TAIYIFLOW_API_KEY`、`TAIYIFLOW_FLOW_ID` 等环境变量显式启用，默认跳过，不提交真实凭证。联调检查项与 Python 仓计划第 7.2 节的记录表对应，初始清单如下：
 
-| # | 检查项 | 对应 Python 联调项 |
-| --- | --- | --- |
-| 1 | 最小 WS 对话与 SSE 模式 | #1 |
-| 2 | 多会话并行和单会话取消 | #2 |
-| 3 | 工具接管、写操作审批、拒绝和超时 | #3 |
-| 4 | pause/attach/resume/retry/repeat | #4 |
-| 5 | 工具挂起回填与恢复续跑 | #15 |
-| 6 | 协同任务接收、回报、断线重连与对账 | #5 |
-| 7 | Worker 身份、认证换牌、审批审计与重启恢复 | #6 |
-| 8 | Schedule 路由、command 模式、timeout 终态与取消 | #16、#20 |
-| 9 | 网关登录页与重定向触发的凭证失效重试 | #21、#27 |
-| 10 | 接入凭证、todo 派发、通知回调与结果对账 | #22、#23、#28、#29 |
-| 11 | 媒体 Flow、Streamable HTTP MCP、浏览器工具 | #12–#14 |
-| 12 | 授权拒绝的识别与不重试 | #11 |
+| #   | 检查项                                          | 对应 Python 联调项 |
+| --- | ----------------------------------------------- | ------------------ |
+| 1   | 最小 WS 对话与 SSE 模式                         | #1                 |
+| 2   | 多会话并行和单会话取消                          | #2                 |
+| 3   | 工具接管、写操作审批、拒绝和超时                | #3                 |
+| 4   | pause/attach/resume/retry/repeat                | #4                 |
+| 5   | 工具挂起回填与恢复续跑                          | #15                |
+| 6   | 协同任务接收、回报、断线重连与对账              | #5                 |
+| 7   | Worker 身份、认证换牌、审批审计与重启恢复       | #6                 |
+| 8   | Schedule 路由、command 模式、timeout 终态与取消 | #16、#20           |
+| 9   | 网关登录页与重定向触发的凭证失效重试            | #21、#27           |
+| 10  | 接入凭证、todo 派发、通知回调与结果对账         | #22、#23、#28、#29 |
+| 11  | 媒体 Flow、Streamable HTTP MCP、浏览器工具      | #12–#14            |
+| 12  | 授权拒绝的识别与不重试                          | #11                |
 
 联调通过前，对应阶段标记「待联调」，不得仅凭单元测试宣称完整兼容。
 
 ## 9. 风险与控制
 
-| 风险 | 控制措施 |
-| --- | --- |
-| 参考实现与后端协议漂移 | Phase 0 核查后端；端点或 schema 改动同步契约 fixtures 与本计划 |
-| 上游 SDK 在实施期间继续演进 | 以基线提交为界，之后的增量单独登记为新 Phase |
-| 事件流同时支持回调和迭代导致竞争消费 | 单一事件分发源，Hook 为观察者；Phase 1 冻结所有权与背压语义 |
-| 断线重试重复执行工具或任务 | 平台状态为权威；不确定状态失败关闭；补偿只重传结果 |
-| 文件、Shell、MCP 形成安全旁路 | 统一权限链；默认拒绝；路径、命令、环境变量测试；不依赖工作目录充当沙盒 |
+| 风险                                             | 控制措施                                                               |
+| ------------------------------------------------ | ---------------------------------------------------------------------- |
+| 参考实现与后端协议漂移                           | Phase 0 核查后端；端点或 schema 改动同步契约 fixtures 与本计划         |
+| 上游 SDK 在实施期间继续演进                      | 以基线提交为界，之后的增量单独登记为新 Phase                           |
+| 事件流同时支持回调和迭代导致竞争消费             | 单一事件分发源，Hook 为观察者；Phase 1 冻结所有权与背压语义            |
+| 断线重试重复执行工具或任务                       | 平台状态为权威；不确定状态失败关闭；补偿只重传结果                     |
+| 文件、Shell、MCP 形成安全旁路                    | 统一权限链；默认拒绝；路径、命令、环境变量测试；不依赖工作目录充当沙盒 |
 | Node 进程模型差异（单线程、无 `asyncio` 任务组） | 定时器、socket、子进程全部登记所有者并在关闭时清理；测试断言无遗留句柄 |
-| Windows 进程树清理差异 | 定位为实验性支持，文档标注差异，不进 CI 必过矩阵 |
-| 凭证写入 URL、日志或普通状态目录 | 统一脱敏；独立加密凭证存储；测试扫描异常和日志输出 |
-| 一次移植范围过大 | 按 M1–M4 闭环；各阶段独立验收，不以文件数量判断完成度 |
-| 文档宣称超过实际能力 | README 标注当前状态；阶段完成后按实证更新，不预先勾选 |
-| 发布流水线涉及 npm 凭证 | 使用 CI 密钥与发布环境保护，不写入仓库 |
+| Windows 进程树清理差异                           | 定位为实验性支持，文档标注差异，不进 CI 必过矩阵                       |
+| 凭证写入 URL、日志或普通状态目录                 | 统一脱敏；独立加密凭证存储；测试扫描异常和日志输出                     |
+| 一次移植范围过大                                 | 按 M1–M4 闭环；各阶段独立验收，不以文件数量判断完成度                  |
+| 文档宣称超过实际能力                             | README 标注当前状态；阶段完成后按实证更新，不预先勾选                  |
+| 发布流水线涉及 npm 凭证                          | 使用 CI 密钥与发布环境保护，不写入仓库                                 |
 
 ## 10. 决策点（2026-12-12 定案：D1–D9 均为 A）
 
@@ -455,7 +473,8 @@ try {
 
 ## 11. 变更记录
 
-| 日期 | 内容 |
-| --- | --- |
-| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件 |
-| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md |
+| 日期       | 内容                                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                 |
+| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                             |
+| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认 |

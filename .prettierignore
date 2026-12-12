@@ -1,0 +1,8 @@
+dist/
+coverage/
+node_modules/
+package-lock.json
+pnpm-lock.yaml
+tests/fixtures/
+.snz1dp/
+logs/
