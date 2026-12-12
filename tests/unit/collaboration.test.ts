@@ -891,7 +891,7 @@ describe("CollaborationPlugin notifications", () => {
     expect(target.sent.at(-1)).toEqual({
       type: "collaboration",
       event: "notification.fetch_recent",
-      payload: { limit: 50, unread_only: true },
+      payload: { limit: 50, unread_only: true, unacked_only: true },
     });
     target.feed("notification.recent", {
       notifications: [
@@ -916,6 +916,7 @@ describe("CollaborationPlugin notifications", () => {
     expect(target.sent[3]?.payload).toEqual({
       limit: 50,
       unread_only: true,
+      unacked_only: true,
       cursor: "cursor-2",
     });
 
@@ -991,13 +992,26 @@ describe("CollaborationPlugin notifications", () => {
 
     expect(await instance.fetchRecentNotifications(50, "d-2")).toBe(true);
     await until(() => target.sent.length === 2);
-    expect(target.sent.at(-1)?.payload).toEqual({ limit: 50, unread_only: true, cursor: "d-2" });
+    expect(target.sent.at(-1)?.payload).toEqual({
+      limit: 50,
+      unread_only: true,
+      unacked_only: true,
+      cursor: "d-2",
+    });
     expect(await instance.fetchRecentNotifications(100)).toBe(true);
     await until(() => target.sent.length === 3);
-    expect(target.sent.at(-1)?.payload).toEqual({ limit: 100, unread_only: true });
+    expect(target.sent.at(-1)?.payload).toEqual({
+      limit: 100,
+      unread_only: true,
+      unacked_only: true,
+    });
     expect(await instance.fetchRecentNotifications(10, "  ")).toBe(true);
     await until(() => target.sent.length === 4);
-    expect(target.sent.at(-1)?.payload).toEqual({ limit: 10, unread_only: true });
+    expect(target.sent.at(-1)?.payload).toEqual({
+      limit: 10,
+      unread_only: true,
+      unacked_only: true,
+    });
     await expect(instance.fetchRecentNotifications(0)).rejects.toThrow(/1\.\.100/);
     await expect(instance.fetchRecentNotifications(101)).rejects.toThrow(/1\.\.100/);
   });

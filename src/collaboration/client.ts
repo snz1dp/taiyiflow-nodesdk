@@ -1132,7 +1132,12 @@ export class CollaborationPlugin {
     limit: number,
     cursor: string | undefined,
   ): Promise<boolean> {
-    const payload: Record<string, unknown> = { limit, unread_only: true };
+    // Read and acknowledged are independent platform states: replay only unacknowledged ones.
+    const payload: Record<string, unknown> = {
+      limit,
+      unread_only: true,
+      unacked_only: true,
+    };
     if (cursor?.trim()) {
       payload["cursor"] = cursor;
     }
