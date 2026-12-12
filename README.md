@@ -316,9 +316,35 @@ node dist/worker/cli.js --config deploy/worker.yml
 - 最小部署：每个 workerId 一个进程，使用进程管理器在 SIGTERM 后等待至少 `execution.drain-timeout` 再强杀；`health_check.port` 为 0 时关闭健康检查端点。
 - 以上能力的真实平台行为尚未联调。
 
+## 已实现（Phase 9）：可选浏览器工具
+
+```ts
+import { TaiyiAgent } from "taiyiflow-sdk";
+
+const agent = new TaiyiAgent({
+  baseUrl: process.env.TAIYIFLOW_BASE_URL!,
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+  flowId: process.env.TAIYIFLOW_FLOW_ID!,
+  // 缺省或 mode 为 "disabled" 时不注册任何浏览器工具
+  browser: { mode: "headless", allowedHosts: ["example.com"] },
+});
+```
+
+使用要点：
+
+- 工具名为 `taiyiflow-in-chrome__*`，共 18 个，覆盖标签页、导航、点击与输入、元素信息、截图、读取文本与控制台、脚本执行；与其他工具走同一条权限、Hook、并发、取消与回报链。
+- 模式为 `headless`（启动本地 Chromium）或 `remote_cdp`（连接已有的 Chromium，SDK 只关闭自己创建的上下文）。`set_browser_type` 固定返回不支持，运行时只支持 Chromium。
+- `playwright-core` 是可选同伴依赖，第一次使用浏览器工具时才加载；需要时由使用方自行安装（`npm install playwright-core`），核心包不依赖它。浏览器相关的类型与类从子路径 `taiyiflow-sdk/browser` 导出（`BrowserSettings`、`BrowserMode`、`BrowserRuntime`、`registerBrowserTools`、`BrowserNetworkPolicy`、`isLoginGate`）。
+- 导航只放行 `about:blank`、`allowedHosts` 中的主机，以及解析结果全部为公网地址或落在 `allowedCidrs` 内的目标；页面后续发出的每个请求都会再校验一次。远端端点与请求头的值不出现在序列化输出和错误信息中。
+- `screenshot` 只保存到 `<workspace>/.snz1dp/browser/`，不接受自定义路径；`execute_js` 由 `executeJsEnabled` 单独开启，默认关闭。
+- 打开或点击疑似登录页时，`navigate`、`tabs_create` 与 `click` 的结果会附带提示：不得代填账号密码，需要登录状态时调用 `request_user_action`。
+- 数字员工在 YAML 中配置 `tools.browser` 段，端点与 `Authorization` 只写环境变量名称；模板见 [deploy/worker.yml](deploy/worker.yml)。
+- 可运行的完整示例见 [examples/browser.ts](examples/browser.ts)。真实浏览器与 CDP 连接尚未联调。
+
 ## 目标特性
 
-- 可选 Chromium 浏览器工具。
+- 中文开发手册与 API 参考（Phase 10）。
+- 可选 OpenTelemetry 与结构化日志辅助（Phase 10）。
 
 不要把真实密钥写入源码、示例、配置仓库或日志。
 
@@ -340,6 +366,7 @@ npm run check             # lint、格式、类型、测试、构建与打包冒
 ```bash
 npm run build
 node examples/minimal.ts        # Node.js 22 需加 --experimental-strip-types
+node examples/browser.ts        # 浏览器示例另读取可选的 TAIYIFLOW_CDP_ENDPOINT 等变量
 ```
 
 ## 安全与可靠性边界（目标）

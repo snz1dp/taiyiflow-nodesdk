@@ -38,15 +38,30 @@ try {
     throw new Error(`dist/index.js missing from installed package: ${readdirSync(installedDir)}`);
   }
 
+  // Both entry points are imported in a fresh process, as a consumer would.
   run(
     process.execPath,
     [
       "--input-type=module",
       "-e",
-      "import('taiyiflow-sdk').then((sdk) => console.log('exports:', JSON.stringify(Object.keys(sdk).sort())))",
+      "const sdk = await import('taiyiflow-sdk'); console.log('core exports:', JSON.stringify(Object.keys(sdk).sort()));",
     ],
     workDir,
   );
+  if (readdirSync(join(workDir, "node_modules")).includes("playwright-core")) {
+    throw new Error("playwright-core must stay an optional peer dependency");
+  }
+
+  // The browser subpath has to load without its optional peer dependency.
+  const browserScript = [
+    "const browser = await import('taiyiflow-sdk/browser');",
+    "const names = Object.keys(browser).sort();",
+    "for (const name of ['BrowserSettings', 'BrowserRuntime', 'registerBrowserTools']) {",
+    "  if (!names.includes(name)) throw new Error('taiyiflow-sdk/browser missing ' + name);",
+    "}",
+    "console.log('browser exports:', JSON.stringify(names));",
+  ].join("\n");
+  run(process.execPath, ["--input-type=module", "-e", browserScript], workDir);
   console.log(`pack smoke passed: ${packed.filename} (${packed.files.length} files)`);
 } finally {
   rmSync(workDir, { recursive: true, force: true });

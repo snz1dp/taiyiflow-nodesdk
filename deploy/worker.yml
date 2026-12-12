@@ -73,6 +73,27 @@ tools:
   # gated on the platform's feature_flags.support_suspend; unsupported platforms degrade.
   request-user-action:
     enabled: false
+  # Chromium browser tools (taiyiflow-in-chrome__*); disabled by default. `headless` starts a local
+  # Chromium and needs the optional peer dependency `playwright-core` plus a browser binary;
+  # `remote_cdp` attaches to an existing Chromium and the endpoint and Authorization value are
+  # read from the named environment variables, never from this file.
+  # Navigation is limited to public addresses; list internal hosts or networks explicitly.
+  # browser:
+  #   mode: headless
+  #   # executable-path: /usr/bin/chromium
+  #   # launch-arguments: [--no-sandbox]
+  #   action-timeout: PT15S
+  #   max-pages-per-session: 10
+  #   execute-js-enabled: false
+  #   allowed-hosts: []
+  #   allowed-cidrs: []
+  #   # remote-endpoint-secret: TAIYIFLOW_CDP_ENDPOINT
+  #   # remote-authorization-secret: TAIYIFLOW_CDP_AUTHORIZATION
+  #   # ask | follow_a_plan | skip_all_permission_checks; unknown values fall back to ask
+  #   permission-mode: ask
+  #   login-gate-detection: true
+  #   login-path-patterns: []
+  #   # sso-login-url: https://sso.example.com/login
 health_check:
   # Port 0 disables the endpoint. Inside a container the default 127.0.0.1 is not
   # reachable through a published port, so bind all interfaces and restrict exposure

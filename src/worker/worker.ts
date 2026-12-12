@@ -18,6 +18,7 @@ import {
   TransportError,
   redact,
 } from "../errors.js";
+import type { BrowserSettings } from "../browser/settings.js";
 import { NOOP_LOGGER, type Logger } from "../logger.js";
 import { RecoveryPolicy } from "../models/constants.js";
 import type { RequestDefaultsInput } from "../models/request-defaults.js";
@@ -137,6 +138,8 @@ export interface DigitalWorkerInit {
   readonly enableRequestUserAction?: boolean;
   readonly requestDefaults?: RequestDefaultsInput;
   readonly defaultFlowId?: string;
+  /** Registers the `taiyiflow-in-chrome__` tools in every worker agent when enabled. */
+  readonly browserSettings?: BrowserSettings;
   readonly subtaskMcpResolver?: SubtaskMcpResolver;
   readonly subtaskMaxTasks?: number;
   readonly subtaskMaxParallelism?: number;
@@ -559,6 +562,7 @@ export class DigitalWorker {
       shellCommandTimeoutMs: init.shellCommandTimeoutMs ?? DEFAULT_SHELL_COMMAND_TIMEOUT_MS,
       enableMediaTools: init.enableMediaTools,
       enableRequestUserAction: init.enableRequestUserAction,
+      browser: init.browserSettings,
       stateDirectory: init.stateDir,
       logger: this.logger,
     };

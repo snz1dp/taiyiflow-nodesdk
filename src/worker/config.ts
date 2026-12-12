@@ -15,10 +15,12 @@ import {
 } from "../models/request-defaults.js";
 import {
   PermissionSettings,
+  browserPermissionModeOf,
   permissionRulesOf,
   type PermissionRuleInput,
   type WriteConfirmation,
 } from "../security/permission.js";
+import { BrowserMode, BrowserSettings } from "../browser/settings.js";
 import { SkillSyncMode } from "../skills/constants.js";
 import { WorkerAuth } from "./auth.js";
 import { EncryptedFileCredentialStore } from "./credentials.js";
@@ -65,9 +67,13 @@ export class WorkerPermissionConfig {
   ) {}
 
   /** Invalid rules and categories are dropped by the gate, never widened. */
-  toPermissionSettings(policy: PermissionPolicy): PermissionSettings {
+  toPermissionSettings(
+    policy: PermissionPolicy,
+    browserPermissionMode?: string,
+  ): PermissionSettings {
     return new PermissionSettings({
       policy,
+      browserPermissionMode: browserPermissionModeOf(browserPermissionMode),
       rules: permissionRulesOf(this.rules),
       ...(this.writeConfirmation
         ? { writeConfirmation: this.writeConfirmation as WriteConfirmation }
@@ -128,6 +134,61 @@ export interface WorkerSubtaskConfig {
   readonly timeoutMs: number;
 }
 
+/** The `tools.browser` section; secrets are resolved from the environment only when the worker is built. */
+export class WorkerBrowserConfig {
+  constructor(
+    readonly mode: BrowserMode,
+    readonly executablePath: string | undefined,
+    readonly launchArguments: readonly string[],
+    readonly actionTimeoutMs: number,
+    readonly maxPagesPerSession: number,
+    readonly maxReadTextCharacters: number,
+    readonly maxConsoleMessages: number,
+    readonly maxScreenshotBytes: number,
+    readonly executeJsEnabled: boolean,
+    readonly allowedHosts: readonly string[],
+    readonly allowedCidrs: readonly string[],
+    /** Environment variables holding the CDP endpoint and the `Authorization` header value. */
+    readonly remoteEndpointSecret: string,
+    readonly remoteAuthorizationSecret: string,
+    readonly permissionMode: string,
+    readonly loginGateDetection: boolean,
+    readonly loginPathPatterns: readonly string[],
+    readonly ssoLoginUrl: string | undefined,
+  ) {}
+
+  createSettings(secrets: Readonly<Record<string, string | undefined>>): BrowserSettings {
+    const headers: Record<string, string> = {};
+    if (this.remoteAuthorizationSecret) {
+      const authorization = secrets[this.remoteAuthorizationSecret] ?? "";
+      if (!authorization.trim()) {
+        throw new ConfigurationError(
+          `Secret is missing or blank: ${this.remoteAuthorizationSecret}`,
+        );
+      }
+      headers["Authorization"] = authorization;
+    }
+    return new BrowserSettings({
+      mode: this.mode,
+      executablePath: this.executablePath,
+      launchArguments: this.launchArguments,
+      actionTimeoutMs: this.actionTimeoutMs,
+      maxPagesPerSession: this.maxPagesPerSession,
+      maxReadTextCharacters: this.maxReadTextCharacters,
+      maxConsoleMessages: this.maxConsoleMessages,
+      maxScreenshotBytes: this.maxScreenshotBytes,
+      executeJsEnabled: this.executeJsEnabled,
+      allowedHosts: this.allowedHosts,
+      allowedCidrs: this.allowedCidrs,
+      remoteEndpoint: this.remoteEndpointSecret ? secrets[this.remoteEndpointSecret] : undefined,
+      remoteHeaders: headers,
+      loginGateDetection: this.loginGateDetection,
+      loginPathPatterns: this.loginPathPatterns,
+      ssoLoginUrl: this.ssoLoginUrl,
+    });
+  }
+}
+
 export interface WorkerToolsConfig {
   readonly builtinTools: boolean;
   readonly allowedShellCommands: readonly string[];
@@ -136,6 +197,7 @@ export interface WorkerToolsConfig {
   readonly shellCommandTimeoutMs: number;
   readonly skills: WorkerSkillsConfig;
   readonly subtask: WorkerSubtaskConfig;
+  readonly browser: WorkerBrowserConfig;
 }
 
 type Raw = Record<string, unknown>;
@@ -407,11 +469,6 @@ function tools(values: Raw): WorkerToolsConfig {
   const skills = mapping(section["skills"], "tools.skills");
   const subtask = mapping(section["subtask"], "tools.subtask");
   const browser = mapping(section["browser"], "tools.browser");
-  if (text(browser, "mode", "disabled").trim().toLowerCase() !== "disabled") {
-    throw new ConfigurationError(
-      "tools.browser.mode is not supported: browser tools are not available in this release",
-    );
-  }
   const shellCommandTimeoutMs = durationMs(
     shell["command_timeout"],
     "tools.shell.command-timeout",
@@ -468,6 +525,36 @@ function tools(values: Raw): WorkerToolsConfig {
       syncMode,
     },
     subtask: subtaskConfig,
+    browser: new WorkerBrowserConfig(
+      oneOf(
+        new Set<string>(Object.values(BrowserMode)),
+        browser["mode"],
+        "tools.browser.mode",
+        BrowserMode.DISABLED,
+      ) as BrowserMode,
+      optionalPath(browser["executable_path"]),
+      strings(browser["launch_arguments"], "tools.browser.launch-arguments"),
+      durationMs(browser["action_timeout"], "tools.browser.action-timeout", 15_000),
+      integer(browser["max_pages_per_session"], "tools.browser.max-pages-per-session", 10),
+      integer(browser["max_read_text_characters"], "tools.browser.max-read-text-characters", 8000),
+      integer(browser["max_console_messages"], "tools.browser.max-console-messages", 200),
+      integer(
+        browser["max_screenshot_bytes"],
+        "tools.browser.max-screenshot-bytes",
+        10 * 1024 * 1024,
+      ),
+      boolean(browser["execute_js_enabled"], "tools.browser.execute-js-enabled", false),
+      strings(browser["allowed_hosts"], "tools.browser.allowed-hosts"),
+      strings(browser["allowed_cidrs"], "tools.browser.allowed-cidrs"),
+      text(browser, "remote_endpoint_secret"),
+      text(browser, "remote_authorization_secret"),
+      text(browser, "permission_mode"),
+      boolean(browser["login_gate_detection"], "tools.browser.login-gate-detection", true),
+      strings(browser["login_path_patterns"], "tools.browser.login-path-patterns"),
+      typeof browser["sso_login_url"] === "string" && browser["sso_login_url"].trim()
+        ? String(browser["sso_login_url"]).trim()
+        : undefined,
+    ),
   };
 }
 
@@ -795,7 +882,10 @@ export function buildWorker(
     outboxLimits: config.outbox,
     concurrency: config.execution.concurrency,
     recoveryPolicy: config.recoveryPolicy,
-    permissionSettings: config.permission.toPermissionSettings(config.permissionPolicy),
+    permissionSettings: config.permission.toPermissionSettings(
+      config.permissionPolicy,
+      config.tools.browser.permissionMode,
+    ),
     approvalChannel: config.approvalChannel,
     approvalHandler: extensions.approvalHandler,
     approvalAudit: extensions.approvalAudit,
@@ -812,6 +902,9 @@ export function buildWorker(
     shellCommandTimeoutMs: config.tools.shellCommandTimeoutMs,
     enableMediaTools: config.tools.media,
     enableRequestUserAction: config.tools.requestUserAction,
+    ...(config.tools.browser.mode === BrowserMode.DISABLED
+      ? {}
+      : { browserSettings: config.tools.browser.createSettings(secrets) }),
     requestDefaults: config.request,
     defaultFlowId: config.defaultFlowId || undefined,
     authBaseUrl: config.authBaseUrl || undefined,

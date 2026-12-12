@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 7 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地；可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器已落地；常驻数字员工 `DigitalWorker`、三种认证形态与加密凭证存储、完整的 Agent 会话任务处理器、受控子任务、YAML 配置、扩展加载与 Worker CLI 已落地，Phase 9–10 待实施。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 7 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地；可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器已落地；常驻数字员工 `DigitalWorker`、三种认证形态与加密凭证存储、完整的 Agent 会话任务处理器、受控子任务、YAML 配置、扩展加载与 Worker CLI 已落地；可选 Chromium 浏览器工具（`taiyiflow-sdk/browser` 子路径，`playwright-core` 为可选同伴依赖）已落地，真实浏览器行为待联调，Phase 10 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -189,6 +189,9 @@ try {
 | `WorkerAuth` / 凭证存储 | `WorkerAuth.apiKey(...)`、`.jwt(...)`、`.persistentToken(token, deviceId, store, init?)`、`.withPrincipalCredential(...)`；`EncryptedFileCredentialStore` | API Key、JWT、persistentToken 与 `tyac-` 接入凭证，401 换牌，独立加密凭证存储，见 4.11 |
 | `SubtaskOrchestrator` / `run_subtask` | `new SubtaskOrchestrator(rest, plugins, dispatcher?, init)` | 受控子任务：模式只降不升、能力快照、本地与远程投递、取消与超时，见 4.11 |
 | `runWorker(configPath, init?)` / `taiyiflow-worker` | `runWorker(path, { secrets?, load?, logger?, signal? })`；CLI `taiyiflow-worker --config deploy/worker.yml` | YAML 配置、扩展动态加载与进程入口，见 4.11 |
+| `BrowserSettings` / `BrowserMode` | 从 `taiyiflow-sdk/browser` 导出：`new BrowserSettings(init)`、`BrowserSettings.disabled()`、`BrowserSettings.of(value)` | 浏览器配置，属性以 `Ms` 结尾表示毫秒，见 4.12 |
+| `BrowserRuntime` / `register_browser_tools` | `new BrowserRuntime(settings, rest, { driver? })`、`registerBrowserTools(plugins, rest, settings?)` | 注册 18 个 `taiyiflow-in-chrome__` 工具；`TaiyiAgent` 的 `browser` 选项自动完成注册，见 4.12 |
+| `BrowserNetworkPolicy` / `is_login_gate` | 同名导出（`isLoginGate`）；另有 `BrowserNavigationBlockedError`、`BROWSER_TOOL_PREFIX`、`LOGIN_GATE_HINT` | 导航目标校验与登录页探测，见 4.12 |
 
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
@@ -340,6 +343,17 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 - **结果对账**：收到 `task_result` 通知后，`TaskResultReconciler` 只读查询平台上的任务记录：平台与本地终态一致时不动作，不一致时补报一次；查询失败按冷却时间退避。本 Worker 派发的 todo 直接记录平台回传的终态，不再查询。
 - **受控子任务**：`run_subtask` 的子任务请求模式只能持平或低于父请求（`ask` < `plan` < `agent`）。能力快照冻结父请求的推理、联网、知识库、技能与工具声明；MCP 服务的连接配置不进入快照，由 `subtaskMcpResolver` 按名称解析，未配置解析器时失败关闭。目标为本 Worker 的子任务在本地执行；其余经平台投递并轮询。创建请求的响应丢失时按幂等键或子会话标识只读对账，找不到对应任务时结果为 `unknown` 且不执行。超时先在平台取消子任务再返回 `timeout`；父请求取消时取消已创建的子任务并抛出取消原因。批量结果按传入顺序的索引聚合。平台配额 `max_parallelism_subtask` 为 0 时不提供该工具。
 - **配置与进程入口**：YAML 配置的键接受短横线与下划线两种写法，不认识的键直接报错。密钥字段只写环境变量的名称。扩展按 `路径#导出名` 用 `import()` 加载，类不加参数实例化，相对路径相对于工作目录。CLI `taiyiflow-worker` 的退出码为 0 或 2。健康检查只响应 `GET /health`，默认不开启。
+
+### 4.12 Phase 9 冻结的浏览器语义
+
+以下语义已随 Phase 9 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。浏览器能力从子路径 `taiyiflow-sdk/browser` 导出，公开 API 不出现任何 `playwright-core` 类型。
+
+- **依赖与入口**：`playwright-core` 是可选同伴依赖，只在第一次使用浏览器工具时动态加载；未安装、未配置浏览器或模式为 `disabled` 时，核心包可正常导入与使用，且不注册任何浏览器工具。`new BrowserRuntime(disabledSettings)` 抛 `RangeError`。`TaiyiAgent` 的 `browser` 选项缺省时不注册；给出后在构造时注册，`agent.browserRuntime` 在已注册时存在。`set_browser_type` 只是固定返回「不支持」的桩，运行时只支持 Chromium。
+- **会话与所有权**：工具只对当前 SDK 会话自己创建的标签页操作，会话标识只取自可信的执行上下文，不取工具参数；`tab_id` 指向其他会话的标签页时失败。每个会话一个浏览器上下文，标签页数受 `maxPagesPerSession`（默认 10，上限 50）限制。`headless` 模式启动的本地浏览器由运行时负责关闭；`remote_cdp` 模式只关闭自己创建的上下文，从不关闭远端浏览器。浏览器断开、动作超时或被取消都会使该会话失效，并在该会话下一次被使用时关闭其上下文。`close()` 幂等，会话清理关闭该会话的上下文。同一会话内的动作串行执行。
+- **网络策略**：`BrowserNetworkPolicy` 只放行 `about:blank` 与不带 userinfo 的 HTTP(S) 地址；在 `allowedHosts` 内的主机跳过地址检查（精确匹配，不做后缀匹配）。其余主机的每一个解析结果都必须是公网地址，或落在 `allowedCidrs` 内，否则拒绝；解析失败、结果为空或无法解析同样拒绝。每个经路由的请求都会再校验一次，被拒绝的请求以 `blockedbyclient` 中止，导航完成后页面地址再校验一次。拒绝原因不回显地址。IPv6 字面量主机不经 IDNA 转换。
+- **截图与脚本**：`screenshot` 不接受自定义路径，只写入会话 workspace 下的 `.snz1dp/browser/<uuid>.png`（独占创建，并校验真实路径仍在 workspace 内），大小与像素数受限。`execute_js` 由独立开关 `executeJsEnabled` 控制，默认关闭，结果长度有上限。两者都经过与其他工具相同的权限、Hook、并发、取消与回报链。
+- **登录页探测**：`isLoginGate` 只根据地址判断，不读取 DOM。显式配置的 `loginPathPatterns` 优先并关闭回退规则；否则先匹配 `ssoLoginUrl` 的同源与规范化路径，再按路径片段 `/login`、`/signin`、`/logout` 回退。带 `ticket` 参数的 SSO 跳转不算登录页。`navigate`、`tabs_create` 与 `click` 命中时在序列化结果之后追加 `LOGIN_GATE_HINT`，提示调用 `request_user_action` 并禁止代填账号；探测关闭或探测失败时结果不变，`tabs_context` 不探测。`ssoLoginUrl` 未配置时从 `/api/v1/config` 的 `xeai_sso_login_url` 读取一次，读取失败后 30 秒内不重试；相对地址相对于平台 `baseUrl` 解析。
+- **配置与凭证**：`BrowserSettings` 在构造时校验并归一化配置：时长与上限超出支持范围、非法 CIDR、含换行的请求头名或值、带 userinfo 或非 HTTP(S)/WS(S) 的远端端点都抛 `ConfigurationError`；远端端点与请求头只能在 `remote_cdp` 模式下给出。`remoteEndpoint` 与 `remoteHeaders` 不参与序列化与检查输出，`redactedRemoteHost()` 只返回协议、主机与端口，连接失败的错误信息不含端点路径、查询串或请求头的值。连接失败后 30 秒内不重试。Worker 的 `tools.browser` 段只写环境变量名称，端点与 `Authorization` 的值在构建 Worker 时才从环境变量读取，缺失或为空时报错。
 
 ### 5.1 对话与 REST
 
@@ -505,13 +519,31 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 | 默认恢复策略                         | MANUAL                       | AUTO                                                                                                                          | 常驻 Worker 需要在重启后自行对账                       |
 | 排队中取消的任务                     | 保持取消状态                 | 状态为 `CANCELLED` 并正常结束，不抛出异常                                                                                     | 取消不是错误                                           |
 | 扩展的引用方式                       | `module:attr`                | `路径#导出名`；类不加参数实例化                                                                                               | 与 ESM 的 `import()` 一致                              |
-| 不支持的配置项                       | 忽略或留待后续               | `service_base_url`、`request.instruction-directories`、`request.client-type` 与非 `disabled` 的 `tools.browser.mode` 直接报错 | 不对未实现的配置静默通过                               |
+| 不支持的配置项                       | 忽略或留待后续               | `service_base_url`、`request.instruction-directories` 与 `request.client-type` 直接报错（`tools.browser` 已随 Phase 9 支持）  | 不对未实现的配置静默通过                               |
 | `BundledSkillProvider`               | 自带默认目录                 | 只读取显式给出的目录                                                                                                          | 与 5.9 一致                                            |
 | CLI 的退出码                         | 多种                         | 0（正常停止）或 2（配置或启动失败）                                                                                           | 便于编排层判断                                         |
 | 日志上下文                           | 任意字段                     | 只输出白名单内的上下文字段                                                                                                    | 防止令牌进入日志                                       |
 | 子任务调度器的取消                   | `AbortSignal` 中断调度器     | 调度器不被中断，改为调用取消回调；父请求取消时抛出取消原因                                                                    | 工具链把中止转为失败结果，调度器需先取消平台上的子任务 |
 | 子任务的本地执行结果                 | 处理器返回字典               | 由 `TaskRunResult` 映射为不含 `undefined` 字段的普通对象                                                                      | JSON 中不能出现 `undefined`                            |
 | 工具参数名                           | 线上字段名                   | 保持线上字段名（`timeout_seconds`、`wait_for_completion`）                                                                    | 工具参数由模型按平台约定填写                           |
+
+### 5.12 Phase 9 相对 Python 的偏差登记
+
+以下各项由测试固定。
+
+| 项                         | Python 行为                                         | Node 行为                                                                                                                       | 原因                                                       |
+| -------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 时长与配置项的命名         | 以秒计，初始化项为下划线命名                        | 以毫秒计并以 `Ms` 结尾（`actionTimeoutMs`、`maxScreenshotBytes` 等）；Worker YAML 中可用毫秒数或 ISO-8601 时长（如 `PT15S`）    | 与 4.4 的时长约定一致                                      |
+| `tabs_context` 的 `mode`   | 枚举名（`HEADLESS`）                                | 枚举值（`headless`）                                                                                                            | 与 `BrowserMode` 的线上写法一致                            |
+| 非公网地址范围             | 由 `ipaddress` 判定私网，后续新增的特殊网段自动生效 | 自行维护 IPv4 与 IPv6 的特殊网段表，范围比 `ipaddress.is_private` 更宽（含 `100.64.0.0/10`、`192.0.0.0/24`、`64:ff9b::/96` 等） | Node 没有等价的内建判定；Python 日后新增的网段不会自动跟进 |
+| `playwright-core` 的加载   | 直接导入                                            | 通过变量说明符动态 `import()`，不进入静态解析                                                                                   | 未安装可选依赖时核心包仍可编译与导入                       |
+| 驱动的注入                 | 直接替换内部的 playwright 对象                      | 公开的注入点只有 `BrowserDriver`（`new BrowserRuntime(settings, rest, { driver })`），测试用内存桩替代，不启动进程              | 公开 API 不暴露 `playwright-core` 类型                     |
+| 被放弃的操作               | 停止 playwright 实例                                | 无法中止已交给驱动的操作，只使该会话失效并在下次使用时关闭其上下文                                                              | Node 无法从外部终止进行中的驱动调用                        |
+| `wait_for` 的参数校验时机  | 打开浏览器之后                                      | 在任何 `await` 之前完成                                                                                                         | 无效参数不应产生副作用                                     |
+| `execute_js` 关闭时的提示  | 提及 `execute_js_enabled`                           | 提及 `executeJsEnabled=true`                                                                                                    | 与公开配置项的命名一致                                     |
+| `set_browser_type` 的提示  | 提及 Python SDK                                     | 提及 Node SDK 只支持 Chromium                                                                                                   | 文案与实现一致                                             |
+| 远端端点与请求头的隐藏方式 | dataclass 的 `repr=False`                           | 属性不可枚举，不参与 `JSON.stringify` 与检查输出                                                                                | Node 没有可定制的 `repr`                                   |
+| 真实浏览器行为             | 集成测试覆盖                                        | 仅用内存桩验证协议与安全语义，未安装 `playwright-core`，也未启动真实 Chromium                                                   | 真实浏览器与 CDP 连接由使用方联调（见 8.3 的 #11）         |
 
 状态取值：待实施 / 进行中 / 待联调 / 已完成。「离线完成」与「待联调」同义（离线退出条件已满足，真实平台验收项待使用方执行）。只有代码、测试和文档均达到退出条件才可标记已完成。
 
@@ -697,9 +729,25 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 
 ### Phase 9 — 浏览器（可选能力）
 
-- 状态：待实施；依赖 Phase 4。
-- 实现 Chromium 运行时、网络策略、文件安全、登录页探测与设置；作为可选子路径单独导出。
-- 退出条件：未安装浏览器依赖时核心包可正常导入与使用；网络策略与登录页探测有对照测试。
+- 状态：已完成（离线）；真实浏览器验收项待联调（见下）。依赖 Phase 4。
+- 已实现（`src/browser`，从子路径 `taiyiflow-sdk/browser` 导出；`TaiyiAgent` 与 Worker 从包根配置）：
+  - 运行时：`BrowserRuntime` 注册 18 个 `taiyiflow-in-chrome__` 工具（标签页、导航、视口、等待、点击、输入、悬停、滚动、下拉、按键、元素信息与引用、截图、读取文本与控制台、脚本、`set_browser_type` 桩），`registerBrowserTools(plugins, rest, settings)` 供自行组装时使用。支持 `headless` 与 `remote_cdp` 两种模式，动作串行并受超时与取消约束。
+  - 安全：`BrowserNetworkPolicy` 限制导航目标并复查每个路由请求，`ip.ts` 提供地址与网段判定，截图只写入会话 workspace，`execute_js` 由独立开关控制。
+  - 登录页探测：`isLoginGate` 与 `LOGIN_GATE_HINT`；SSO 登录地址可显式配置或从 `/config` 读取一次。
+  - 配置：`BrowserSettings` 与 `BrowserMode`；`AgentOptions.browser`、`DigitalWorkerInit.browserSettings`、Worker YAML 的 `tools.browser` 段（端点与 `Authorization` 只引用环境变量名称）及 `permission-mode`。
+  - 示例与模板：`examples/browser.ts`、`deploy/worker.yml` 的 `tools.browser` 注释块。
+- 已冻结的语义登记在 4.12，相对 Python 的偏差登记在 5.12；5.11 中「非 `disabled` 的 `tools.browser.mode` 报错」一项已随本阶段支持。
+- 测试（`tests/unit`，驱动由 `tests/support/browser.ts` 的内存桩提供，不启动进程、不访问网络）：
+  - `browser-runtime`：对照 `test_browser.py`，覆盖注册清单与禁用时的行为、会话标识只取自上下文、远端浏览器的所有权、路由请求的网络策略、本地启动参数、连接退避与端点脱敏、断开后失效、标签页上限、会话清理、元素引用与 DOM 代次、控制台缓冲、Electron 参数别名、截图路径与大小限制、脚本开关、超时与取消后的失效、`TaiyiAgent` 的 `browser` 选项。
+  - `browser-network`：对照 `test_browser.py` 的网络策略与远端配置用例，覆盖被拒绝的协议、userinfo 与本地地址（含 IPv6 字面量与 IPv4 映射地址）、`about:blank`、主机与网段白名单、解析结果混杂或失败、地址不回显、配置归一化与上限、地址与网段解析及非公网判定。
+  - `browser-login-gate`：对照 `test_browser_login_gate.py`，覆盖回退规则与 `ticket` 豁免、显式规则优先、SSO 登录地址的同源与规范化路径、配置归一化、提示文本的位置与非 ASCII 不转义、探测关闭或失败不影响结果、`/config` 只读一次与失败退避、显式地址优先且不读配置、`navigate` / `tabs_create` / `click` 返回提示、`tabs_context` 不探测。
+  - `worker-config` 补充 `tools.browser` 段的解析、环境变量引用的延迟解析、浏览器权限模式的装配。
+- `npm run check` 全部通过，打包冒烟同时验证核心入口与 `taiyiflow-sdk/browser` 在未安装 `playwright-core` 时可导入。
+- 遗留与范围取舍：
+  - 未把 `playwright-core` 加入开发依赖，自动化测试不启动真实 Chromium；真实浏览器下的选择器、截图、脚本执行、登录页识别效果与 CDP 连接待联调（8.3 的 #11）。
+  - 非公网地址范围为自行维护的列表，Python `ipaddress` 后续新增的特殊网段不会自动跟进（见 5.12）。
+  - 浏览器工具权限沿用现有权限门控的 `browserPermissionMode`，未新增浏览器专用的审批界面。
+- 退出条件：未安装浏览器依赖时核心包可正常导入与使用；网络策略与登录页探测有对照测试。——均已满足，真实浏览器部分待联调。
 
 ### Phase 10 — 发布质量与验收
 
@@ -833,6 +881,7 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 
 | 日期       | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-12 | Phase 9 完成：可选 Chromium 浏览器工具落地，`BrowserRuntime` 注册 18 个 `taiyiflow-in-chrome__` 工具，`BrowserNetworkPolicy`、截图路径限制、`execute_js` 独立开关、登录页探测与 `BrowserSettings` 就位；浏览器能力从子路径 `taiyiflow-sdk/browser` 导出，`playwright-core` 为可选同伴依赖；`TaiyiAgent` 新增 `browser` 选项，Worker YAML 支持 `tools.browser` 段与 `permission-mode`。新增 4.12 登记冻结的语义、5.12 登记相对 Python 的偏差，4.2 补充浏览器入口；修复 IPv6 字面量主机一律被网络策略拒绝的问题，并使远端端点与请求头不再出现在序列化输出中。真实浏览器行为待联调             |
 | 2026-12-12 | 登记重连通知补投的缺口（**已于同日实施，见下一行**）：后端 `522a57cf6d` 为 `notification.fetch_recent` 新增可选的 `unacked_only`，Java `8ab0c75` 与 Python `1bb3115` 已跟进，Node 的 `requestNotificationPage` 仍只带 `unread_only: true`。回执与已读是后端的两个独立状态，数字人处理通知后只回执、不调用 `markNotificationRead`，因此已处理的通知会在每次重连时被重复补投，积压超过页数上限时最新的通知取不到。待办：请求补 `unacked_only: true` 并保留 `unread_only: true` 兼容不支持该字段的后端，同步断言请求内容的单测，并在 8.3 登记真实平台验证项；Electron 收到通知即回执，无需跟进 |
 | 2026-12-12 | 实施重连通知补投只拉未回执的缺口：`notification.fetch_recent` 在 `unread_only` 之外同时带 `unacked_only: true`，已处理的通知不再在重连时重复补投；保留 `unread_only` 以兼容不支持该字段的后端。真实平台上该字段的过滤效果待联调（8.3 的 #13）                                                                                                                                                                                                                                                                                                                                               |
 | 2026-12-12 | Phase 8 完成：常驻数字员工 `DigitalWorker`、API Key / JWT / persistentToken 认证与加密凭证存储、完整的 `AgentSessionTaskHandler`（取代 `ScheduleTaskHandler`）、`run_subtask` 受控子任务、任务结果对账、审批审计、观测 Hook、YAML 配置、扩展加载、Worker CLI、部署模板与示例落地；新增 4.11 登记冻结的语义、5.11 登记相对 Python 的偏差，4.2 补充 Worker 入口，5.10 中四项「随 Phase 8」的结论已更新；修复 Worker 以空 Flow 构造 Agent 时被拒绝、导致 `SERVER_DEFAULT` 默认 Flow 不可用的问题                                                                                               |

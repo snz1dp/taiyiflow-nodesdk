@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { BrowserSettings } from "../../src/browser/settings.js";
 import {
   applyRequestDefaults,
   buildWorker,
@@ -132,6 +133,16 @@ extensions:
       requestUserAction: false,
       shellCommandTimeoutMs: 30_000,
       subtask: { maxTasks: 16, maxParallelism: 4, timeoutMs: 3_600_000 },
+      browser: {
+        mode: "disabled",
+        actionTimeoutMs: 15_000,
+        maxPagesPerSession: 10,
+        executeJsEnabled: false,
+        permissionMode: "",
+        loginGateDetection: true,
+        loginPathPatterns: [],
+        ssoLoginUrl: undefined,
+      },
     });
     expect(parsed.tools.skills).toMatchObject({
       enabled: false,
@@ -147,6 +158,75 @@ extensions:
       imageGeneration: "auto",
       relationSessions: [],
     });
+  });
+
+  it("loads the browser section and resolves its secrets only when settings are created", () => {
+    const parsed = parse(`
+base_url: https://taiyi.test
+tools:
+  browser:
+    mode: remote_cdp
+    action_timeout: PT5S
+    max_pages_per_session: 3
+    execute_js_enabled: true
+    allowed_hosts: [localhost]
+    allowed_cidrs: [127.0.0.0/8]
+    remote_endpoint_secret: TAIYIFLOW_CDP_ENDPOINT
+    remote_authorization_secret: TAIYIFLOW_CDP_AUTHORIZATION
+    permission_mode: skip_all_permission_checks
+    login_gate_detection: false
+    login_path_patterns: ['/auth/oauth']
+    sso_login_url: https://sso.example.com/login
+`);
+    const browser = parsed.tools.browser;
+    expect(browser).toMatchObject({
+      mode: "remote_cdp",
+      actionTimeoutMs: 5_000,
+      maxPagesPerSession: 3,
+      executeJsEnabled: true,
+      allowedHosts: ["localhost"],
+      allowedCidrs: ["127.0.0.0/8"],
+      remoteEndpointSecret: "TAIYIFLOW_CDP_ENDPOINT",
+      remoteAuthorizationSecret: "TAIYIFLOW_CDP_AUTHORIZATION",
+      permissionMode: "skip_all_permission_checks",
+      loginGateDetection: false,
+      loginPathPatterns: ["/auth/oauth"],
+      ssoLoginUrl: "https://sso.example.com/login",
+    });
+    expect(() => browser.createSettings({})).toThrow(
+      /Secret is missing or blank: TAIYIFLOW_CDP_AUTHORIZATION/,
+    );
+    expect(() => browser.createSettings({ TAIYIFLOW_CDP_AUTHORIZATION: "Bearer private" })).toThrow(
+      /remote CDP endpoint is required/,
+    );
+    const settings = browser.createSettings({
+      TAIYIFLOW_CDP_ENDPOINT: "wss://browser.example/cdp?token=top-secret",
+      TAIYIFLOW_CDP_AUTHORIZATION: "Bearer private",
+    });
+    expect(settings.mode).toBe("remote_cdp");
+    expect(settings.actionTimeoutMs).toBe(5_000);
+    expect(settings.remoteHeaders).toEqual({ Authorization: "Bearer private" });
+    expect(settings.redactedRemoteHost()).toBe("wss://browser.example");
+    expect(JSON.stringify(browser)).not.toMatch(/top-secret|Bearer private/);
+  });
+
+  it("applies browser limits through the shared settings validation", () => {
+    const source = (limits: string) => `
+base_url: https://taiyi.test
+tools:
+  browser:
+    mode: headless
+${limits}`;
+    expect(parse(source("    max_pages_per_session: 0"))).toBeDefined();
+    expect(() =>
+      parse(source("    max_pages_per_session: 0")).tools.browser.createSettings({}),
+    ).toThrow(/Browser resource limits/);
+    expect(() =>
+      parse(source("    allowed_cidrs: [10.0.0.0/44]")).tools.browser.createSettings({}),
+    ).toThrow(/Invalid CIDR/);
+    expect(
+      parse(source("    permission_mode: unknown")).tools.browser.createSettings({}).enabled,
+    ).toBe(true);
   });
 
   it("takes a plain number as milliseconds and an explicit value over the default", () => {
@@ -562,6 +642,45 @@ request:
     expect(created.concurrency).toBe(4);
     expect(created.baseUrl).toBe("https://taiyi.test");
     expect(created.workspace).toContain(`${path.join(tmpdir(), "ty-worker-config-")}`);
+  });
+
+  it("wires browser settings and the browser permission mode into the agent", async () => {
+    const created = build(`
+base_url: https://taiyi.test
+workspace: $WORKSPACE
+tools:
+  browser:
+    mode: headless
+    permission_mode: skip_all_permission_checks
+`);
+    const agentOptions = (
+      created as unknown as { agentOptions: { browser: BrowserSettings | undefined } }
+    ).agentOptions;
+    expect(agentOptions.browser?.mode).toBe("headless");
+    const hook = (
+      created as unknown as {
+        agentOptions: {
+          permissionHook: {
+            policy: PermissionGate;
+          };
+        };
+      }
+    ).agentOptions.permissionHook;
+    expect(hook.policy.settings.browserPermissionMode).toBe("skip_all_permission_checks");
+    expect(
+      (
+        await hook.policy.onPermission(
+          "s-1",
+          ToolCall.fromWire({ id: "tc-1", name: "taiyiflow-in-chrome__click" }),
+        )
+      ).decision,
+    ).toBe(PermissionDecision.ALLOW);
+
+    const plain = build("base_url: https://taiyi.test\nworkspace: $WORKSPACE");
+    expect(
+      (plain as unknown as { agentOptions: { browser: BrowserSettings | undefined } }).agentOptions
+        .browser,
+    ).toBeUndefined();
   });
 
   it("wires subtask limits and opt-in skills into the worker", () => {

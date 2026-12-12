@@ -12,7 +12,10 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "paths": { "taiyiflow-sdk": ["./src/index.ts"] },
+    "paths": {
+      "taiyiflow-sdk": ["./src/index.ts"],
+      "taiyiflow-sdk/browser": ["./src/browser/index.ts"]
+    },
     "noEmit": true
   },
   "include": ["src", "tests", "examples", "vitest.config.ts", "vitest.integration.config.ts"]

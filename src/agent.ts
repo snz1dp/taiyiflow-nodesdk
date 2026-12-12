@@ -23,6 +23,8 @@ import { SkillQuery, SkillSelection, validateSkillPackagePayloads } from "./skil
 import type { SkillSupplier } from "./skills/supplier.js";
 import { SkillTools } from "./skills/tools.js";
 import { PluginManager, type ToolHandler } from "./plugins/manager.js";
+import { BrowserSettings, type BrowserSettingsInput } from "./browser/settings.js";
+import { type BrowserRuntime, registerBrowserTools } from "./browser/runtime.js";
 import { RequestUserActionPlugin, type UserInteractionHandler } from "./plugins/interaction.js";
 import { MediaUnderstandingPlugin } from "./plugins/media.js";
 import { PermissionGate } from "./security/gate.js";
@@ -140,6 +142,11 @@ export interface AgentOptions {
   readonly userInteractionHandler?: UserInteractionHandler;
   /** Registers `request_user_action`, which suspends the run until the user acts; off by default. */
   readonly enableRequestUserAction?: boolean;
+  /**
+   * Registers the `taiyiflow-in-chrome__` Chromium tools; absent or `disabled` registers none.
+   * The tools need the optional peer dependency `playwright-core` when first used.
+   */
+  readonly browser?: BrowserSettingsInput;
   /** Supplies client skill packages for every new-start request when given with `skillManager`. */
   readonly skillSupplier?: SkillSupplier;
   /** Skill names whose full body is supplied even when the request does not name them. */
@@ -180,11 +187,12 @@ export const AGENT_DEFAULTS = {
 
 export type ResolvedAgentOptions = Omit<
   AgentOptions,
-  keyof typeof AGENT_DEFAULTS | "baseUrl" | "flowId" | "requestDefaults"
+  keyof typeof AGENT_DEFAULTS | "baseUrl" | "flowId" | "requestDefaults" | "browser"
 > & {
   readonly baseUrl: string;
   readonly flowId: string | undefined;
   readonly requestDefaults: RequestDefaults;
+  readonly browser: BrowserSettings | undefined;
   /** Absolute workspace root, with `~` expanded. */
   readonly workspace: string;
 } & {
@@ -292,6 +300,7 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
       options.enableMediaTools ?? options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
     shellCommandTimeoutMs,
     workspace: path.resolve(workspaceRoot),
+    browser: options.browser ? BrowserSettings.of(options.browser) : undefined,
     requestDefaults: resolveRequestDefaults(options.requestDefaults),
     logger: options.logger ?? NOOP_LOGGER,
   };
@@ -310,6 +319,8 @@ export class TaiyiAgent {
   private readonly accessToken: () => string | Promise<string>;
   readonly plugins: PluginManager;
   readonly tools: ToolDispatcher;
+  /** Present only when browser tools were registered. */
+  readonly browserRuntime: BrowserRuntime | undefined;
   readonly outbox: InMemoryReportOutbox;
   readonly toolReporter: ToolResultReporter;
   readonly toolCallRecords: ToolCallRecordClient;
@@ -398,6 +409,7 @@ export class TaiyiAgent {
         this.plugins,
       );
     }
+    this.browserRuntime = registerBrowserTools(this.plugins, this.rest, resolved.browser);
     const settings = resolved.permissionSettings;
     this.tools = new ToolDispatcher(this.plugins, {
       permissionPolicy: resolved.permissionPolicy,

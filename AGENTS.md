@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-本仓库 **Phase 0（协议核查与工程骨架）、Phase 1（模型、异常、配置与 Hook 契约）、Phase 2（REST、WS、SSE 与协议解析）、Phase 3（`TaiyiAgent`、多会话与状态机）、Phase 4（工具调度、审批与内置插件）、Phase 5（执行控制、恢复、Outbox 与挂起）、Phase 6（REST 能力全集、SKILL、媒体与 MCP）、Phase 7（协同连接与 Schedule）与 Phase 8（DigitalWorker、认证与受控子任务）已完成（离线）**，M1 核心对话已具备离线闭环，客户端工具可经权限、Hook 与内置插件执行并回报，执行可暂停、恢复，断线后可对账，未送达的结果经有界 Outbox 补传，REST 能力客户端、SKILL 供应与管理、媒体与交互工具、Streamable HTTP 与 stdio MCP 可用，可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器可用，常驻数字员工 `DigitalWorker`、API Key / JWT / persistentToken 认证、加密凭证存储、Agent 会话任务处理器、`run_subtask` 受控子任务、YAML 配置、Worker CLI 与部署模板可用，Phase 9–10 尚未开始。包根已导出 `TaiyiAgent`、`AgentSession`、工具调度、File/Search/Shell/媒体/交互插件、各能力客户端与 FlowRun、SKILL、MCP、恢复、Outbox、挂起结果客户端，以及协同连接、Schedule 插件与工具、任务执行器、平台回报、Agent 会话任务处理器、`DigitalWorker`、`WorkerAuth`、受控子任务、Worker 配置与运行入口；真实平台验收项待使用方联调。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节，Phase 1–8 冻结的契约分别登记在计划第 4.4–4.11 节，Phase 4 的刻意偏差登记在计划第 5.7 节，Phase 5 相对 Java 的偏差登记在计划第 5.8 节，Phase 6 相对 Python 的偏差登记在计划第 5.9 节，Phase 7 冻结的语义登记在计划第 4.10 节，Phase 7 相对 Python 的偏差登记在计划第 5.10 节，Phase 8 冻结的语义登记在计划第 4.11 节，Phase 8 相对 Python 的偏差登记在计划第 5.11 节。
+本仓库 **Phase 0（协议核查与工程骨架）、Phase 1（模型、异常、配置与 Hook 契约）、Phase 2（REST、WS、SSE 与协议解析）、Phase 3（`TaiyiAgent`、多会话与状态机）、Phase 4（工具调度、审批与内置插件）、Phase 5（执行控制、恢复、Outbox 与挂起）、Phase 6（REST 能力全集、SKILL、媒体与 MCP）、Phase 7（协同连接与 Schedule）与 Phase 8（DigitalWorker、认证与受控子任务）与 Phase 9（可选浏览器能力）已完成（离线）**，M1 核心对话已具备离线闭环，客户端工具可经权限、Hook 与内置插件执行并回报，执行可暂停、恢复，断线后可对账，未送达的结果经有界 Outbox 补传，REST 能力客户端、SKILL 供应与管理、媒体与交互工具、Streamable HTTP 与 stdio MCP 可用，可选 Chromium 浏览器工具可用，可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器可用，常驻数字员工 `DigitalWorker`、API Key / JWT / persistentToken 认证、加密凭证存储、Agent 会话任务处理器、`run_subtask` 受控子任务、YAML 配置、Worker CLI 与部署模板可用，Phase 10 尚未开始。包根已导出 `TaiyiAgent`、`AgentSession`、工具调度、File/Search/Shell/媒体/交互插件、各能力客户端与 FlowRun、SKILL、MCP、恢复、Outbox、挂起结果客户端，以及协同连接、Schedule 插件与工具、任务执行器、平台回报、Agent 会话任务处理器、`DigitalWorker`、`WorkerAuth`、受控子任务、Worker 配置与运行入口；浏览器能力从子路径 `taiyiflow-sdk/browser` 导出（`BrowserSettings`、`BrowserRuntime`、`registerBrowserTools`、`BrowserNetworkPolicy`、`isLoginGate`）；真实平台验收项待使用方联调。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节，Phase 1–8 冻结的契约分别登记在计划第 4.4–4.11 节，Phase 4 的刻意偏差登记在计划第 5.7 节，Phase 5 相对 Java 的偏差登记在计划第 5.8 节，Phase 6 相对 Python 的偏差登记在计划第 5.9 节，Phase 7 冻结的语义登记在计划第 4.10 节，Phase 7 相对 Python 的偏差登记在计划第 5.10 节，Phase 8 冻结的语义登记在计划第 4.11 节，Phase 8 相对 Python 的偏差登记在计划第 5.11 节，Phase 9 冻结的语义登记在计划第 4.12 节，Phase 9 相对 Python 的偏差登记在计划第 5.12 节。
 
 实施以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为唯一权威总计划，应随实际进度更新计划状态，不得仅修改 README 宣称功能已完成或通过真实验收。
 
@@ -36,7 +36,7 @@
 - HTTP 与 SSE 使用 Node 内置 `fetch`，自行严格解析 SSE 帧；WebSocket 使用 `ws`（D5）。
 - 数据模型使用 `zod` 定义线上 schema，TypeScript 属性为 `camelCase`（D4）；MCP 客户端自行实现（D6）。
 - 测试使用 Vitest，静态检查使用 `tsc --noEmit`、ESLint 与 Prettier（D8）。
-- 浏览器能力依赖 `playwright-core`，作为可选同伴依赖（D7），随 Phase 9 引入；OpenTelemetry 为可选能力，核心包不依赖。
+- 浏览器能力依赖 `playwright-core`，作为可选同伴依赖（D7），只在第一次使用浏览器工具时动态加载；公开 API 不得出现 `playwright-core` 类型，核心包不依赖它。OpenTelemetry 为可选能力，核心包不依赖。
 - 与 `../taiyiflow-jssdk` 相互独立，只复用契约 fixtures，不共享运行时代码（D9）。
 
 ## 常用命令
