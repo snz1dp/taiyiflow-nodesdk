@@ -4,6 +4,7 @@ import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { ConfigurationError } from "../errors.js";
+import type { Telemetry } from "../instrumentation.js";
 import type { CloseablePlugin, PluginManager } from "../plugins/manager.js";
 import {
   MCP_PROTOCOL_VERSION,
@@ -802,9 +803,13 @@ export class StdioMcpManager implements CloseablePlugin {
     serverName: string,
     config: StdioMcpServerConfig,
     pluginManager: PluginManager,
+    init: { readonly telemetry?: Telemetry } = {},
   ): Promise<string[]> {
     const client = this.instance(config);
-    const registered = await registerTools(client, serverName, pluginManager);
+    const registered = await registerTools(client, serverName, pluginManager, {
+      transport: "stdio",
+      telemetry: init.telemetry,
+    });
     pluginManager.registerCloseable(this);
     return registered;
   }

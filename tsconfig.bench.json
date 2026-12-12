@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "benchmarks",
+    "outDir": "dist-bench",
+    "paths": {
+      "#sdk": ["./dist/index.d.ts"]
+    }
+  },
+  "include": ["benchmarks"]
+}

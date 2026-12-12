@@ -19,6 +19,7 @@ import {
   redact,
 } from "../errors.js";
 import type { BrowserSettings } from "../browser/settings.js";
+import type { Telemetry } from "../instrumentation.js";
 import { NOOP_LOGGER, type Logger } from "../logger.js";
 import { RecoveryPolicy } from "../models/constants.js";
 import type { RequestDefaultsInput } from "../models/request-defaults.js";
@@ -140,6 +141,8 @@ export interface DigitalWorkerInit {
   readonly defaultFlowId?: string;
   /** Registers the `taiyiflow-in-chrome__` tools in every worker agent when enabled. */
   readonly browserSettings?: BrowserSettings;
+  /** Receives spans and metrics; `taiyiflow-sdk/otel` adapts this to OpenTelemetry. */
+  readonly telemetry?: Telemetry;
   readonly subtaskMcpResolver?: SubtaskMcpResolver;
   readonly subtaskMaxTasks?: number;
   readonly subtaskMaxParallelism?: number;
@@ -565,13 +568,14 @@ export class DigitalWorker {
       browser: init.browserSettings,
       stateDirectory: init.stateDir,
       logger: this.logger,
+      telemetry: init.telemetry,
     };
     this.executor = new TaskExecutor(
       {
         execute: (task, progress, signal) => this.execute(task, progress, signal),
       },
       this.reporter,
-      { logger: this.logger },
+      { logger: this.logger, telemetry: init.telemetry },
     );
     this.sessionHandler = new AgentSessionTaskHandler((flowId) => this.createAgent(flowId), {
       onControl: async (task, control, registered) => {

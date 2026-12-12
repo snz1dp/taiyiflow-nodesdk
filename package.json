@@ -12,11 +12,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./otel": {
+      "types": "./dist/otel/index.d.ts",
+      "import": "./dist/otel/index.js"
+    },
     "./browser": {
       "types": "./dist/browser/index.d.ts",
       "import": "./dist/browser/index.js"
     },
     "./package.json": "./package.json"
+  },
+  "imports": {
+    "#sdk": "./dist/index.js"
   },
   "files": [
     "dist"
@@ -26,10 +33,14 @@
   },
   "sideEffects": false,
   "peerDependencies": {
+    "@opentelemetry/api": "^1.3.0",
     "playwright-core": ">=1.45.0"
   },
   "peerDependenciesMeta": {
     "playwright-core": {
+      "optional": true
+    },
+    "@opentelemetry/api": {
       "optional": true
     }
   },
@@ -45,6 +56,11 @@
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "smoke:pack": "node scripts/smoke-pack.mjs",
+    "audit": "node scripts/audit-dependencies.mjs",
+    "test:stress": "vitest run --config vitest.stress.config.ts",
+    "bench": "npm run build && tsc -p tsconfig.bench.json && node dist-bench/event-throughput.js && node dist-bench/tool-dispatch.js && node dist-bench/session-concurrency.js && node dist-bench/outbox.js",
+    "docs:api": "npm run build && node scripts/gen-api-docs.mjs",
+    "docs:check": "npm run build && node scripts/gen-api-docs.mjs --check",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm test && npm run build && npm run smoke:pack"
   },
   "dependencies": {
@@ -55,6 +71,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
+    "@opentelemetry/api": "^1.10.0",
     "@types/adm-zip": "^0.5.8",
     "@types/node": "^22.19.0",
     "@types/ws": "^8.18.0",

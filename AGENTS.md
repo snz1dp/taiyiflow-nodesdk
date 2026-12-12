@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-本仓库 **Phase 0（协议核查与工程骨架）、Phase 1（模型、异常、配置与 Hook 契约）、Phase 2（REST、WS、SSE 与协议解析）、Phase 3（`TaiyiAgent`、多会话与状态机）、Phase 4（工具调度、审批与内置插件）、Phase 5（执行控制、恢复、Outbox 与挂起）、Phase 6（REST 能力全集、SKILL、媒体与 MCP）、Phase 7（协同连接与 Schedule）与 Phase 8（DigitalWorker、认证与受控子任务）与 Phase 9（可选浏览器能力）已完成（离线）**，M1 核心对话已具备离线闭环，客户端工具可经权限、Hook 与内置插件执行并回报，执行可暂停、恢复，断线后可对账，未送达的结果经有界 Outbox 补传，REST 能力客户端、SKILL 供应与管理、媒体与交互工具、Streamable HTTP 与 stdio MCP 可用，可选 Chromium 浏览器工具可用，可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器可用，常驻数字员工 `DigitalWorker`、API Key / JWT / persistentToken 认证、加密凭证存储、Agent 会话任务处理器、`run_subtask` 受控子任务、YAML 配置、Worker CLI 与部署模板可用，Phase 10 尚未开始。包根已导出 `TaiyiAgent`、`AgentSession`、工具调度、File/Search/Shell/媒体/交互插件、各能力客户端与 FlowRun、SKILL、MCP、恢复、Outbox、挂起结果客户端，以及协同连接、Schedule 插件与工具、任务执行器、平台回报、Agent 会话任务处理器、`DigitalWorker`、`WorkerAuth`、受控子任务、Worker 配置与运行入口；浏览器能力从子路径 `taiyiflow-sdk/browser` 导出（`BrowserSettings`、`BrowserRuntime`、`registerBrowserTools`、`BrowserNetworkPolicy`、`isLoginGate`）；真实平台验收项待使用方联调。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节，Phase 1–8 冻结的契约分别登记在计划第 4.4–4.11 节，Phase 4 的刻意偏差登记在计划第 5.7 节，Phase 5 相对 Java 的偏差登记在计划第 5.8 节，Phase 6 相对 Python 的偏差登记在计划第 5.9 节，Phase 7 冻结的语义登记在计划第 4.10 节，Phase 7 相对 Python 的偏差登记在计划第 5.10 节，Phase 8 冻结的语义登记在计划第 4.11 节，Phase 8 相对 Python 的偏差登记在计划第 5.11 节，Phase 9 冻结的语义登记在计划第 4.12 节，Phase 9 相对 Python 的偏差登记在计划第 5.12 节。
+本仓库 **Phase 0（协议核查与工程骨架）、Phase 1（模型、异常、配置与 Hook 契约）、Phase 2（REST、WS、SSE 与协议解析）、Phase 3（`TaiyiAgent`、多会话与状态机）、Phase 4（工具调度、审批与内置插件）、Phase 5（执行控制、恢复、Outbox 与挂起）、Phase 6（REST 能力全集、SKILL、媒体与 MCP）、Phase 7（协同连接与 Schedule）与 Phase 8（DigitalWorker、认证与受控子任务）、Phase 9（可选浏览器能力）与 Phase 10（发布质量与可观测性）已完成（离线）**，M1 核心对话已具备离线闭环，客户端工具可经权限、Hook 与内置插件执行并回报，执行可暂停、恢复，断线后可对账，未送达的结果经有界 Outbox 补传，REST 能力客户端、SKILL 供应与管理、媒体与交互工具、Streamable HTTP 与 stdio MCP 可用，可选 Chromium 浏览器工具可用，可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器可用，常驻数字员工 `DigitalWorker`、API Key / JWT / persistentToken 认证、加密凭证存储、Agent 会话任务处理器、`run_subtask` 受控子任务、YAML 配置、Worker CLI 与部署模板可用，覆盖率门槛、长期运行测试、离线基准、Dockerfile、CI 矩阵、依赖审计、发布脚本、可选 OpenTelemetry、开发手册与由代码生成的 API 参考可用，其中镜像构建、密钥扫描与 CI 矩阵待 CI 环境验证。包根已导出 `TaiyiAgent`、`AgentSession`、工具调度、File/Search/Shell/媒体/交互插件、各能力客户端与 FlowRun、SKILL、MCP、恢复、Outbox、挂起结果客户端，以及协同连接、Schedule 插件与工具、任务执行器、平台回报、Agent 会话任务处理器、`DigitalWorker`、`WorkerAuth`、受控子任务、Worker 配置与运行入口，以及遥测类型与 `withLogContext`；OpenTelemetry 适配器从子路径 `taiyiflow-sdk/otel` 导出（`createOtelTelemetry`）；浏览器能力从子路径 `taiyiflow-sdk/browser` 导出（`BrowserSettings`、`BrowserRuntime`、`registerBrowserTools`、`BrowserNetworkPolicy`、`isLoginGate`）；真实平台验收项待使用方联调。决策点 D1–D9 已于 2026-12-12 按建议定案，技术选型见下文「目标技术栈」；协议核查差异登记在计划第 5.6 节，Phase 1–8 冻结的契约分别登记在计划第 4.4–4.11 节，Phase 4 的刻意偏差登记在计划第 5.7 节，Phase 5 相对 Java 的偏差登记在计划第 5.8 节，Phase 6 相对 Python 的偏差登记在计划第 5.9 节，Phase 7 冻结的语义登记在计划第 4.10 节，Phase 7 相对 Python 的偏差登记在计划第 5.10 节，Phase 8 冻结的语义登记在计划第 4.11 节，Phase 8 相对 Python 的偏差登记在计划第 5.11 节，Phase 9 冻结的语义登记在计划第 4.12 节，Phase 9 相对 Python 的偏差登记在计划第 5.12 节，Phase 10 冻结的语义登记在计划第 4.13 节，Phase 10 相对 Python 的偏差登记在计划第 5.13 节。
 
 实施以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为唯一权威总计划，应随实际进度更新计划状态，不得仅修改 README 宣称功能已完成或通过真实验收。
 
@@ -47,14 +47,20 @@ npm test                # 单元与契约测试，默认不含集成测试
 npm run test:coverage
 npm run test:integration  # 仅在真实环境变量与后端就绪后使用
 npm run lint
-npm run format          # 格式化；format:check 只检查
+npm run format            # 格式化；format:check 只检查
 npm run typecheck
 npm run build
-npm run smoke:pack      # 在临时目录安装打包产物并验证可导入
-npm run check           # 完整质量门禁：以上全部
+npm run smoke:pack        # 在临时目录安装打包产物并验证可导入
+npm run check             # 完整质量门禁：以上全部
+npm run test:stress       # 长期运行与资源泄漏测试，约 2–3 分钟
+npm run bench             # 离线基准，结果记录在 benchmarks/RESULTS.md
+npm run audit             # 依赖审计，存在 critical 漏洞时失败
+npm run docs:api          # 由 dist 的类型声明生成 docs/api-reference.md
 ```
 
 `tests/fixtures` 保存与 Python SDK 共用的协议样本副本，修改协议样本时同步核对兄弟仓库，测试运行时不得读取兄弟仓库。
+
+`docs/api-reference.md` 是生成文件，不得手工修改；新增或修改公开 API 后运行 `npm run docs:api` 重新生成，CI 会校验它与代码一致。`docs/handbook.md` 的代码块只引用真实存在的导出，由契约测试核对。
 
 新增或修改代码时，至少运行受影响测试及静态检查；发布前运行完整质量门禁，并在干净目录安装打包产物做冒烟。真实后端与第三方系统联调由使用方执行，不擅自启动、部署或修改外部服务。
 

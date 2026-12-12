@@ -51,6 +51,24 @@ try {
   if (readdirSync(join(workDir, "node_modules")).includes("playwright-core")) {
     throw new Error("playwright-core must stay an optional peer dependency");
   }
+  if (readdirSync(join(workDir, "node_modules")).includes("@opentelemetry/api")) {
+    throw new Error("@opentelemetry/api must stay an optional peer dependency");
+  }
+  // The otel subpath needs its optional peer dependency; without it the import fails by name.
+  const otelWithoutPeer = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "await import('taiyiflow-sdk/otel').then(() => process.exit(1), (error) => console.log(error.code));",
+    ],
+    { cwd: workDir, encoding: "utf8" },
+  );
+  if (otelWithoutPeer.status !== 0 || !otelWithoutPeer.stdout.includes("ERR_MODULE_NOT_FOUND")) {
+    throw new Error(
+      `taiyiflow-sdk/otel without @opentelemetry/api: ${otelWithoutPeer.stdout}${otelWithoutPeer.stderr}`,
+    );
+  }
 
   // The browser subpath has to load without its optional peer dependency.
   const browserScript = [

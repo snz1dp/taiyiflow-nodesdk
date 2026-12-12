@@ -1,4 +1,5 @@
 import { TaiyiFlowError } from "../errors.js";
+import { definedAttributes, endSpan, type Telemetry } from "../instrumentation.js";
 import { toolCallArguments, ToolResult, type ToolCall } from "../models/tool.js";
 import type { PluginManager, ToolExecutionContext } from "../plugins/manager.js";
 
@@ -81,6 +82,7 @@ export async function registerTools(
   client: McpClient,
   serverName: string,
   pluginManager: PluginManager,
+  init: { readonly transport?: string; readonly telemetry?: Telemetry } = {},
 ): Promise<string[]> {
   if (!serverName.trim()) {
     throw new RangeError("server_name is required");
@@ -91,9 +93,24 @@ export async function registerTools(
     pluginManager.register(
       registeredName,
       async (context: ToolExecutionContext, call: ToolCall) => {
-        const result = await client.callTool(tool.name, toolCallArguments(call), {
-          signal: context.signal,
-        });
+        const span = init.telemetry?.startSpan(
+          "mcp.call",
+          definedAttributes({
+            "mcp.method": "tools/call",
+            "mcp.transport": init.transport,
+            "mcp.tool": tool.name,
+          }),
+        );
+        let result: JsonObject;
+        try {
+          result = await client.callTool(tool.name, toolCallArguments(call), {
+            signal: context.signal,
+          });
+        } catch (error) {
+          endSpan(span, { error });
+          throw error;
+        }
+        endSpan(span);
         return ToolResult.ok(call.id, result);
       },
     );

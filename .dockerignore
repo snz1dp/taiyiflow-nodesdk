@@ -1,7 +1,11 @@
 # Allow-list: anything added to the repository later is kept out of the image by default.
 *
 !package.json
-!README.md
-!LICENSE
-!dist
-!dist/**
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!src
+!src/**
+!deploy
+!deploy/worker.yml
+!deploy/worker-extensions.mjs

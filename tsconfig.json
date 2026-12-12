@@ -14,9 +14,19 @@
     "skipLibCheck": true,
     "paths": {
       "taiyiflow-sdk": ["./src/index.ts"],
-      "taiyiflow-sdk/browser": ["./src/browser/index.ts"]
+      "taiyiflow-sdk/browser": ["./src/browser/index.ts"],
+      "taiyiflow-sdk/otel": ["./src/otel/index.ts"],
+      "#sdk": ["./src/index.ts"]
     },
     "noEmit": true
   },
-  "include": ["src", "tests", "examples", "vitest.config.ts", "vitest.integration.config.ts"]
+  "include": [
+    "src",
+    "tests",
+    "examples",
+    "vitest.config.ts",
+    "vitest.integration.config.ts",
+    "vitest.stress.config.ts",
+    "benchmarks"
+  ]
 }

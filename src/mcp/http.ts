@@ -1,4 +1,5 @@
 import { ConfigurationError } from "../errors.js";
+import type { Telemetry } from "../instrumentation.js";
 import { NOOP_LOGGER, type Logger } from "../logger.js";
 import type { PluginManager } from "../plugins/manager.js";
 import { SseFrameParser } from "../transport/sse.js";
@@ -73,8 +74,15 @@ export class StreamableHttpMcpClient implements McpClient {
     return await this.request("tools/call", { name: toolName, arguments: args }, init.signal);
   }
 
-  async registerTools(serverName: string, pluginManager: PluginManager): Promise<string[]> {
-    const registered = await registerTools(this, serverName, pluginManager);
+  async registerTools(
+    serverName: string,
+    pluginManager: PluginManager,
+    init: { readonly telemetry?: Telemetry } = {},
+  ): Promise<string[]> {
+    const registered = await registerTools(this, serverName, pluginManager, {
+      transport: "http",
+      telemetry: init.telemetry,
+    });
     pluginManager.registerCloseable(this);
     return registered;
   }

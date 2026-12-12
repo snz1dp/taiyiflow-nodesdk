@@ -9,7 +9,8 @@ import {
   type PermissionResult,
   type ToolExecutionHook,
 } from "../hooks.js";
-import { type ToolCall, ToolResult } from "../models/tool.js";
+import { definedAttributes, endSpan, type Telemetry } from "../instrumentation.js";
+import { isSuspend, type ToolCall, ToolResult } from "../models/tool.js";
 import { PluginManager, type ToolExecutionContext } from "../plugins/manager.js";
 import { ApprovalBroker, type Approval } from "./approval.js";
 
@@ -19,6 +20,7 @@ export interface DispatcherInit {
   readonly permissionHook?: PermissionHook;
   readonly permissionTimeoutMs?: number;
   readonly approvalBroker?: ApprovalBroker;
+  readonly telemetry?: Telemetry;
 }
 
 export interface DispatchOptions {
@@ -53,6 +55,41 @@ export class ToolDispatcher {
     context: ToolExecutionContext,
     call: ToolCall,
     options: DispatchOptions = {},
+  ): Promise<ToolResult> {
+    const span = this.init.telemetry?.startSpan(
+      "tool.execute",
+      definedAttributes({
+        "tool.name": call.name,
+        session_id: context.sessionId,
+        run_id: context.runId,
+      }),
+    );
+    const startedAt = performance.now();
+    let result: ToolResult;
+    try {
+      result = await this.execute(context, call, options);
+    } catch (error) {
+      this.init.telemetry?.recordDuration("tool_duration", performance.now() - startedAt, {
+        "tool.name": call.name,
+        "tool.success": false,
+      });
+      endSpan(span, { error });
+      throw error;
+    }
+    const attributes = { "tool.name": call.name, "tool.success": result.success === true };
+    span?.setAttribute("tool.success", attributes["tool.success"]);
+    if (isSuspend(result)) {
+      span?.setAttribute("tool.suspended", true);
+    }
+    this.init.telemetry?.recordDuration("tool_duration", performance.now() - startedAt, attributes);
+    endSpan(span);
+    return result;
+  }
+
+  private async execute(
+    context: ToolExecutionContext,
+    call: ToolCall,
+    options: DispatchOptions,
   ): Promise<ToolResult> {
     const toolHooks = options.toolHooks ?? [];
     const permissionHooks = options.permissionHooks ?? [];

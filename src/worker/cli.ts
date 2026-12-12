@@ -10,7 +10,10 @@ const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40 } as const;
 const CONTEXT_FIELDS = ["session_id", "run_id", "tool_name", "duration_ms"] as const;
 const USAGE = "usage: taiyiflow-worker [-h] [--config CONFIG]";
 
-/** JSON-lines logger for the CLI; messages are redacted before they reach the stream. */
+/**
+ * JSON-lines logger; messages, whitelisted context fields and `context.error` are redacted
+ * before they reach the stream.
+ */
 export function createJsonLogger(
   level: string,
   write: (line: string) => void = (line) => void process.stdout.write(`${line}\n`),
@@ -30,6 +33,9 @@ export function createJsonLogger(
         level: name === "warn" ? "WARNING" : name.toUpperCase(),
         message: redact(message),
       };
+      if (context?.["error"] !== undefined) {
+        fields["exception"] = redact(context["error"]);
+      }
       for (const key of CONTEXT_FIELDS) {
         const value = context?.[key];
         if (typeof value === "number") {

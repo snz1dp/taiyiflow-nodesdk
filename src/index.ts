@@ -242,7 +242,13 @@ export {
   type WebSocketStreamOptions,
 } from "./transport/websocket.js";
 
-export { NOOP_LOGGER, type Logger } from "./logger.js";
+export { NOOP_LOGGER, withLogContext, type Logger } from "./logger.js";
+export type {
+  Telemetry,
+  TelemetryAttributes,
+  TelemetrySpan,
+  TelemetryValue,
+} from "./instrumentation.js";
 
 export { ExecutionController } from "./transport/execution.js";
 

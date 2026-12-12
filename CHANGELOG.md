@@ -9,9 +9,11 @@
 ### 文档
 
 - 2026-12-12：制定实施计划（基线、协议清单、Phase 0–10 与决策点 D1–D9），落地 AGENTS.md、README.md、LICENSE、CONTRIBUTING.md、SECURITY.md 等基础文件。
+- 2026-12-12：新增中文开发手册 `docs/handbook.md`（安装、会话、执行控制、Hook、工具与权限、SKILL、MCP、浏览器工具、REST 能力客户端、数字员工、协同与定时任务、日志与可观测性、部署与发布、协议参考、故障排查、从 Python/Java 迁移、已知限制）与由代码生成的 API 参考 `docs/api-reference.md`；README、CONTRIBUTING.md 与 SECURITY.md 同步为已实现状态。
 
 ### 变更
 
+- 2026-12-12：完成 Phase 10 发布质量与可观测性（离线）。包根导出遥测类型 `Telemetry`、`TelemetryAttributes`、`TelemetrySpan`、`TelemetryValue` 与结构化日志辅助 `withLogContext`；新增子路径导出 `taiyiflow-sdk/otel`（`createOtelTelemetry`、`OtelTelemetryInit`），`@opentelemetry/api` 为可选同伴依赖，核心包不加载它。`AgentOptions` 与 `DigitalWorkerInit` 增加 `telemetry`，`registerTools` 增加 MCP 调用的 `telemetry` 选项；SDK 上报 `session.chat`、`tool.execute`、`ws.connect`、`mcp.call`、`worker.task` 五类 Span，以及 `chat_duration`、`tool_duration`、`ws_reconnect_count` 与 `outbox_depth`，属性只含标识符与状态。`createJsonLogger` 为异常增加脱敏后的 `exception` 字段。冻结的语义登记在计划第 4.13 节，相对 Python 的偏差登记在 5.13；OpenTelemetry 导出链路待使用方接入真实后端验证。
 - 2026-12-12：完成 Phase 9 可选浏览器能力。新增子路径导出 `taiyiflow-sdk/browser`：`BrowserSettings`、`BrowserMode`、`BrowserRuntime`、`registerBrowserTools`、`BrowserNetworkPolicy`、`BrowserNavigationBlockedError`、`isLoginGate`、`BROWSER_TOOL_PREFIX` 与 `LOGIN_GATE_HINT`；`BrowserRuntime` 注册 18 个 `taiyiflow-in-chrome__` 工具（`tabs_context`、`tabs_create`、`navigate`、`set_view_size`、`wait_for`、`click`、`type`、`hover`、`scroll`、`select_option`、`press_key`、`get_element_info`、`get_element_ref`、`screenshot`、`read_text`、`read_console`、`execute_js`、`set_browser_type`），支持 `headless` 与 `remote_cdp` 两种模式；`AgentOptions` 增加 `browser`，`TaiyiAgent` 新增 `browserRuntime`，`DigitalWorkerInit` 增加 `browserSettings`，Worker YAML 新增 `tools.browser` 段（此前非 `disabled` 的 `tools.browser.mode` 会报错）。`playwright-core` 是可选同伴依赖，未安装时核心包与该子路径均可导入。导航只放行 `about:blank`、白名单主机以及解析到公网地址或 `allowed_cidrs` 的目标，并复查每个路由请求；截图只写入会话 workspace；`execute_js` 默认关闭；登录页只按地址探测并提示调用 `request_user_action`。新增 `examples/browser.ts`。冻结的语义登记在计划第 4.12 节，相对 Python 的偏差登记在 5.12；真实浏览器与 CDP 连接待联调。
 - 2026-12-12：重连后的通知补投在 `notification.fetch_recent` 请求中同时带 `unacked_only: true`，只拉取尚未回执的通知，已处理的通知不再在每次重连时重复投递；`unread_only: true` 保留以兼容不支持该字段的后端，真实平台上的过滤效果待联调。
 - 2026-12-12：完成 Phase 8 数字员工、认证与受控子任务。包根导出 `DigitalWorker`（身份校验与登记、协同连接、任务调度、显式暂停与恢复、排空关闭、恢复对账、观测 Hook `WorkerHook` / `WorkerEvent`）、`WorkerAuth`（`apiKey`、`jwt`、`persistentToken`、`withPrincipalCredential`）与 `EncryptedFileCredentialStore`、`WorkerApprovalHook`、`TaskResultReconciler`、`HealthServer`、`SubtaskOrchestrator` 与 `SubtaskCapabilitySnapshot`（`run_subtask` 受控子任务）、`WorkerConfig` / `buildWorker` / `runWorker` / `createJsonLogger`，新增 CLI `taiyiflow-worker`、`deploy/worker.yml`、`deploy/worker-extensions.mjs`、`examples/worker.ts` 与 `examples/worker-with-tasks.ts`；`TaiyiAgent` 无新增依赖。**破坏性变更**：Phase 7 导出的 `ScheduleTaskHandler` 更名为 `AgentSessionTaskHandler`，在定时任务之外补齐普通任务路由、默认 Flow、挂起等待、被动接管与检查点续跑，`schedule-tasks.ts` 改为 `session-tasks.ts`。冻结的语义登记在计划第 4.11 节，相对 Python 的偏差登记在 5.11；真实平台的任务、认证换牌、审批审计、恢复与子任务待联调。
@@ -27,5 +29,6 @@
 
 ### 工程
 
+- 2026-12-12：完成 Phase 10 工程与质量保障。新增覆盖率门槛（语句 88%、分支 82%、函数 90%、行 88%）、长期运行测试 `npm run test:stress`（`tests/stress`）、离线基准 `npm run bench`（`benchmarks/`，说明与结果见其中的 README 与 RESULTS）、依赖审计 `npm run audit`、`Dockerfile`、CI 矩阵（Linux/macOS × Node.js 22/24，含密钥扫描与镜像构建）以及发布脚本 `scripts/release.sh`（从不推送）；新增 `npm run docs:api` 与 `docs:check`。镜像构建、密钥扫描与 CI 矩阵尚未在本地验证；发布演练尚未执行。
 - 2026-12-12：完成 Phase 0 工程骨架。建立 TypeScript（仅 ESM，Node.js 22 及以上）、Vitest、ESLint、Prettier 与 CI 配置，提供 `npm run check` 质量门禁和打包安装冒烟脚本。
 - 2026-12-12：引入与 Python SDK 共用的契约 fixtures 及结构校验测试；登记协议核查差异（计划第 5.6 节）。包根暂未导出公共 API。

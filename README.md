@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：Phase 0–Phase 8 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。`DigitalWorker` 可以常驻接收平台任务，经身份校验、审批与状态回报执行，并支持受控子任务。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
+**当前状态：Phase 0–Phase 10 已完成（离线），尚未在真实平台上联调。** 开发手册见 [docs/handbook.md](docs/handbook.md)，由代码生成的 API 参考见 [docs/api-reference.md](docs/api-reference.md)。`TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。`DigitalWorker` 可以常驻接收平台任务，经身份校验、审批与状态回报执行，并支持受控子任务。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
 
 ## 已实现（Phase 1）
 
@@ -341,10 +341,30 @@ const agent = new TaiyiAgent({
 - 数字员工在 YAML 中配置 `tools.browser` 段，端点与 `Authorization` 只写环境变量名称；模板见 [deploy/worker.yml](deploy/worker.yml)。
 - 可运行的完整示例见 [examples/browser.ts](examples/browser.ts)。真实浏览器与 CDP 连接尚未联调。
 
-## 目标特性
+## 已实现（Phase 10）：发布质量与可观测性
 
-- 中文开发手册与 API 参考（Phase 10）。
-- 可选 OpenTelemetry 与结构化日志辅助（Phase 10）。
+```ts
+import { TaiyiAgent, createJsonLogger } from "taiyiflow-sdk";
+import { createOtelTelemetry } from "taiyiflow-sdk/otel";
+
+const agent = new TaiyiAgent({
+  baseUrl: process.env.TAIYIFLOW_BASE_URL!,
+  apiKey: process.env.TAIYIFLOW_API_KEY!,
+  flowId: process.env.TAIYIFLOW_FLOW_ID!,
+  // 结构化日志：默认不输出任何内容。
+  logger: createJsonLogger("info", (line) => process.stdout.write(`${line}\n`)),
+  // 可选遥测：核心包不依赖 OpenTelemetry，该子路径需要自行安装 @opentelemetry/api。
+  telemetry: createOtelTelemetry(),
+});
+```
+
+使用要点：
+
+- 日志经可注入的 `logger` 输出，`withLogContext` 可以为一组日志附带固定字段；Authorization、凭证头和常见令牌字段在日志与异常中都会脱敏。
+- `telemetry` 上报 `session.chat`、`tool.execute`、`ws.connect`、`mcp.call` 与 `worker.task` 五类 Span，以及对话与工具耗时、自动重连次数和 Outbox 深度；属性只包含标识符与状态。
+- 质量保障：覆盖率门槛、长期运行与资源泄漏测试（`npm run test:stress`）、离线基准（`npm run bench`，说明与结果见 [benchmarks/README.md](benchmarks/README.md)）、依赖审计（`npm run audit`）以及 Linux/macOS × Node.js 22/24 的 CI 矩阵。
+- 部署与发布：提供 [Dockerfile](Dockerfile) 与发布脚本 `scripts/release.sh`（从不推送，凭证只来自环境或 npm profile）。
+- 镜像构建、密钥扫描与 CI 矩阵只能在 CI 环境中验证；真实平台的验收由使用方完成。
 
 不要把真实密钥写入源码、示例、配置仓库或日志。
 
@@ -356,8 +376,13 @@ const agent = new TaiyiAgent({
 npm install
 npm test                  # 单元与契约测试
 npm run test:integration  # 需要真实后端，默认跳过
+npm run test:stress       # 长期运行与资源泄漏测试，约 2–3 分钟
+npm run bench             # 离线基准，结果记录在 benchmarks/RESULTS.md
 npm run check             # lint、格式、类型、测试、构建与打包冒烟
+npm run docs:api          # 由 dist 的类型声明重新生成 docs/api-reference.md
 ```
+
+`docs/api-reference.md` 是生成文件，不要手工修改；CI 会校验它与代码一致。`docs/handbook.md` 的代码块中引用的导出由契约测试核对。
 
 `tests/fixtures` 保存与 Python SDK 共用的协议样本副本。
 
@@ -369,7 +394,7 @@ node examples/minimal.ts        # Node.js 22 需加 --experimental-strip-types
 node examples/browser.ts        # 浏览器示例另读取可选的 TAIYIFLOW_CDP_ENDPOINT 等变量
 ```
 
-## 安全与可靠性边界（目标）
+## 安全与可靠性边界
 
 - 默认权限为 `CONFIRM`；Shell 白名单为空，File/Search 限定 workspace。
 - Shell 工作目录与 MCP cwd 不是操作系统沙盒，部署者仍需最小权限隔离。

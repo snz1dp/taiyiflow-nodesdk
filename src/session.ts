@@ -29,6 +29,7 @@ import {
   SessionState,
   type SessionState as SessionStateValue,
 } from "./models/constants.js";
+import { definedAttributes, type Telemetry, type TelemetrySpan } from "./instrumentation.js";
 import { applyRequestDefaults } from "./models/request-defaults.js";
 import {
   RunContext,
@@ -401,6 +402,7 @@ export class AgentSession {
   // must not replay it.
   private toolExecutionObservedValue = false;
   private terminalStreamError: Error | undefined;
+  private terminalFailure: unknown;
   private readonly pendingToolResults = new Map<string, Record<string, unknown>>();
   private automaticRecoverySafe = true;
   private activeResumeEntry: OutboxEntry | undefined;
@@ -780,6 +782,48 @@ export class AgentSession {
 
   /** Internal: drives one run and feeds the session queue; never rejects. */
   async produce(stream: SessionStream): Promise<void> {
+    const telemetry = this.agent.options.telemetry;
+    const initial = this.context.lastRequest;
+    const span = telemetry?.startSpan(
+      "session.chat",
+      definedAttributes({
+        session_id: this.sessionIdValue,
+        run_id: initial?.runId,
+        execution_mode: initial?.executionMode,
+      }),
+    );
+    const startedAt = performance.now();
+    try {
+      await this.drive(stream);
+    } finally {
+      this.endChat(telemetry, span, startedAt);
+    }
+  }
+
+  private endChat(
+    telemetry: Telemetry | undefined,
+    span: TelemetrySpan | undefined,
+    startedAt: number,
+  ): void {
+    const state = this.stateValue;
+    const runId = this.context.runId;
+    if (runId) {
+      span?.setAttribute("run_id", runId);
+    }
+    span?.setAttribute("session.state", state);
+    telemetry?.recordDuration("chat_duration", performance.now() - startedAt, {
+      "session.state": state,
+    });
+    if (state === SessionState.ERROR) {
+      span?.end({ error: this.terminalFailure });
+    } else if (state === SessionState.INTERRUPTED || state === SessionState.CANCELLED) {
+      span?.end({ cancelled: true });
+    } else {
+      span?.end();
+    }
+  }
+
+  private async drive(stream: SessionStream): Promise<void> {
     let request = this.context.lastRequest;
     try {
       if (!request) {
@@ -1353,6 +1397,9 @@ export class AgentSession {
     let lastError: unknown = disconnectCause;
     const { recoveryMaxAttempts, recoveryMinBackoffMs, recoveryMaxBackoffMs } = this.agent.options;
     for (let attempt = 1; attempt <= recoveryMaxAttempts; attempt += 1) {
+      this.agent.options.telemetry?.addCount("ws_reconnect_count", 1, {
+        session_id: this.sessionIdValue,
+      });
       let backoffMs = Math.min(recoveryMaxBackoffMs, recoveryMinBackoffMs * 2 ** (attempt - 1));
       const hint = this.context.retryAfterHintSeconds;
       if (hint !== undefined) {
@@ -1621,6 +1668,7 @@ export class AgentSession {
 
   private async fail(error: unknown): Promise<void> {
     const failure = asLicenseError(error);
+    this.terminalFailure = failure;
     this.releaseResumeLease();
     this.terminalNotified = true;
     this.stateValue = SessionState.ERROR;

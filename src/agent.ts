@@ -89,6 +89,7 @@ import type { StreamEvent } from "./models/stream-event.js";
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { endSpan, type Telemetry, type TelemetryAttributes } from "./instrumentation.js";
 import { NOOP_LOGGER, type Logger } from "./logger.js";
 import { ServiceConfig } from "./models/service-config.js";
 import {
@@ -163,6 +164,8 @@ export interface AgentOptions {
   readonly outbox?: InMemoryReportOutbox;
   readonly onUnauthorized?: UnauthorizedHandler;
   readonly logger?: Logger;
+  /** Receives spans and metrics; `taiyiflow-sdk/otel` adapts this to OpenTelemetry. */
+  readonly telemetry?: Telemetry;
 }
 
 export const AGENT_DEFAULTS = {
@@ -306,6 +309,22 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
   };
 }
 
+/** Wraps one dialog connection so every (re)connect gets its own span. */
+async function* traceConnection(
+  telemetry: Telemetry | undefined,
+  attributes: TelemetryAttributes,
+  events: AsyncIterable<StreamEvent>,
+): AsyncGenerator<StreamEvent, void, undefined> {
+  const span = telemetry?.startSpan("ws.connect", attributes);
+  try {
+    yield* events;
+    endSpan(span);
+  } catch (error) {
+    endSpan(span, { error });
+    throw error;
+  }
+}
+
 const SERVICE_CONFIG_NEGATIVE_CACHE_MS = 30_000;
 
 export class TaiyiAgent {
@@ -421,12 +440,14 @@ export class TaiyiAgent {
             : new PermissionSettings({ policy: resolved.permissionPolicy, ...settings }),
         ),
       permissionTimeoutMs: resolved.permissionTimeoutMs,
+      telemetry: resolved.telemetry,
     });
     this.outbox =
       resolved.outbox ??
       (resolved.stateDirectory
         ? new FileReportOutbox(resolved.stateDirectory, {}, { logger: resolved.logger })
         : new InMemoryReportOutbox({}, { logger: resolved.logger }));
+    resolved.telemetry?.observeGauge("outbox_depth", () => this.outbox.listAll().length);
     this.toolReporter = new ToolResultReporter(this.rest, { outbox: this.outbox });
     this.toolCallRecords = new ToolCallRecordClient(this.rest);
     this.suspendedTools = new SuspendedToolCallClient(this.rest);
@@ -669,10 +690,14 @@ export class TaiyiAgent {
     const flowId = await this.resolveFlowId();
     const session = request.sessionId ? this.sessions.get(request.sessionId) : undefined;
     const websocket = (): AsyncIterable<StreamEvent> =>
-      new WebSocketStreamClient(this.options.baseUrl, this.accessToken, flowId, {
-        credentialHeaders: this.options.credentialHeaders,
-        connectTimeoutMs: this.options.connectTimeoutMs,
-      }).stream(request, { signal });
+      traceConnection(
+        this.options.telemetry,
+        { flow_id: flowId },
+        new WebSocketStreamClient(this.options.baseUrl, this.accessToken, flowId, {
+          credentialHeaders: this.options.credentialHeaders,
+          connectTimeoutMs: this.options.connectTimeoutMs,
+        }).stream(request, { signal }),
+      );
     const sse = (): AsyncIterable<StreamEvent> =>
       new SseStreamClient(this.rest, flowId).stream(request, {
         signal,

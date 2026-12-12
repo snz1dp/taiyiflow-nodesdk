@@ -6,3 +6,5 @@ pnpm-lock.yaml
 tests/fixtures/
 .snz1dp/
 logs/
+dist-bench/
+docs/api-reference.md

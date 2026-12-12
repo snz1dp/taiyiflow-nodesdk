@@ -8,6 +8,7 @@ import {
 } from "../errors.js";
 import type { JsonValue } from "../transport/json.js";
 import type { JsonMapping, JsonObject } from "../transport/json.js";
+import { definedAttributes, type Telemetry } from "../instrumentation.js";
 import { NOOP_LOGGER, type Logger } from "../logger.js";
 import type { RestClient } from "../transport/rest.js";
 import { CollaborationTaskClient, ScheduleClient } from "../transport/platform.js";
@@ -148,6 +149,7 @@ export class TaskExecutor {
   private readonly reporter: TaskReporter;
   private readonly registryCapacity: number;
   private readonly logger: Logger;
+  private readonly telemetry: Telemetry | undefined;
   private readonly executions = new Map<string, MutableExecution>();
   // Cancels may arrive before the dispatch is registered; remember them so prepare() can refuse to start.
   private readonly pendingCancels = new Map<string, PendingCancel>();
@@ -155,7 +157,7 @@ export class TaskExecutor {
   constructor(
     handler: WorkerTaskHandler,
     reporter: TaskReporter,
-    init: { registryCapacity?: number; logger?: Logger } = {},
+    init: { registryCapacity?: number; logger?: Logger; telemetry?: Telemetry } = {},
   ) {
     const capacity = init.registryCapacity ?? REGISTRY_CAPACITY_DEFAULT;
     if (capacity <= 0) {
@@ -165,6 +167,7 @@ export class TaskExecutor {
     this.reporter = reporter;
     this.registryCapacity = capacity;
     this.logger = init.logger ?? NOOP_LOGGER;
+    this.telemetry = init.telemetry;
   }
 
   get registrySize(): number {
@@ -449,6 +452,24 @@ export class TaskExecutor {
   }
 
   private async executeReserved(reservation: TaskReservation): Promise<TaskExecutionState> {
+    const { task } = reservation.execution;
+    const span = this.telemetry?.startSpan(
+      "worker.task",
+      definedAttributes({ task_id: task.taskId, task_kind: task.taskKind }),
+    );
+    let state: TaskExecutionState;
+    try {
+      state = await this.runReserved(reservation);
+    } catch (error) {
+      span?.end({ error });
+      throw error;
+    }
+    span?.setAttribute("task.state", state);
+    span?.end();
+    return state;
+  }
+
+  private async runReserved(reservation: TaskReservation): Promise<TaskExecutionState> {
     const execution = reservation.execution as MutableExecution;
     if (!reservation.accepted) {
       return execution.state;
