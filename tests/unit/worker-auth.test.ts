@@ -1,0 +1,534 @@
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { ApiError, AuthenticationError, ConfigurationError } from "../../src/errors.js";
+import {
+  LOGIN_PAGE_DETAIL,
+  PRINCIPAL_CREDENTIAL_HEADER,
+  PersistentCredentials,
+  RestClient,
+  StaticWorkerAuth,
+  WorkerAuth,
+  EncryptedFileCredentialStore,
+  type CredentialStore,
+} from "../../src/index.js";
+
+class MemoryCredentialStore implements CredentialStore {
+  credentials: PersistentCredentials | undefined;
+  clearCalls = 0;
+
+  constructor(credentials?: PersistentCredentials) {
+    this.credentials = credentials;
+  }
+
+  load(): PersistentCredentials | undefined {
+    return this.credentials;
+  }
+
+  save(credentials: PersistentCredentials): void {
+    this.credentials = credentials;
+  }
+
+  clear(): void {
+    this.credentials = undefined;
+    this.clearCalls += 1;
+  }
+}
+
+type FetchHandler = (url: URL, init: RequestInit) => Response | Promise<Response>;
+
+function fakeFetch(handler: FetchHandler): typeof fetch {
+  return ((input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? new URL(input.url) : new URL(String(input));
+    return Promise.resolve(handler(url, init ?? {}));
+  }) as unknown as typeof fetch;
+}
+
+const json = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
+const loginPage = (): Response =>
+  new Response("<html>系统登录 persistent-secret</html>", {
+    status: 200,
+    headers: { "Content-Type": "text/html" },
+  });
+
+const SALT = () => json(200, { code: 0, data: { ticket: "ticket", value: "salt" } });
+
+function exchange(sso: () => Response): { fetch: typeof fetch; ssoCalls: () => number } {
+  let calls = 0;
+  return {
+    ssoCalls: () => calls,
+    fetch: fakeFetch((url, init) => {
+      if (url.pathname === "/xeai/sso/salt") {
+        return SALT();
+      }
+      expect(url.pathname).toBe("/xeai/sso");
+      expect(init.method).toBe("POST");
+      calls += 1;
+      return sso();
+    }),
+  };
+}
+
+const temporary: string[] = [];
+
+function temporaryDirectory(): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "ty-worker-auth-"));
+  temporary.push(directory);
+  return directory;
+}
+
+afterEach(() => {
+  for (const directory of temporary.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("persistent worker auth", () => {
+  it("exchanges, rotates the token and shares one refresh between concurrent 401s", async () => {
+    const saltTokens: string[] = [];
+    const forms: URLSearchParams[] = [];
+    let ssoCalls = 0;
+    const fetchImpl = fakeFetch((url, init) => {
+      if (url.pathname === "/xeai/sso/salt") {
+        saltTokens.push(url.searchParams.get("persistent_token") ?? "");
+        return SALT();
+      }
+      ssoCalls += 1;
+      forms.push(new URLSearchParams(String(init.body)));
+      return json(200, {
+        code: 0,
+        data: {
+          access_token: `access-${ssoCalls}`,
+          ...(ssoCalls === 1 ? { persistent_token: "rotated" } : {}),
+        },
+      });
+    });
+    const store = new MemoryCredentialStore();
+    const auth = WorkerAuth.persistentToken("persistent-/+?=初始", "device-1", store, {
+      fetch: fetchImpl,
+    });
+
+    await auth.authenticate("https://example.test");
+
+    expect(auth.accessToken()).toBe("access-1");
+    expect(store.credentials).toEqual(new PersistentCredentials("rotated", "device-1", "access-1"));
+    expect(saltTokens).toEqual(["persistent-/+?=初始"]);
+    expect(forms[0]?.get("sign")).toBe(
+      createHash("sha256").update("device-1salt").digest("base64"),
+    );
+    expect(forms[0]?.get("persistent_token")).toBe("persistent-/+?=初始");
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const operation = async (): Promise<string> => {
+      const token = auth.accessToken();
+      if (token === "access-1") {
+        await gate;
+        throw new ApiError(401);
+      }
+      return token;
+    };
+    const pending = Array.from({ length: 8 }, () => auth.executeWithRetry(operation));
+    release();
+
+    expect(await Promise.all(pending)).toEqual(Array.from({ length: 8 }, () => "access-2"));
+    expect(ssoCalls).toBe(2);
+    expect(saltTokens).toEqual(["persistent-/+?=初始", "rotated"]);
+    expect(forms[1]?.get("persistent_token")).toBe("rotated");
+    await auth.close();
+  });
+
+  it("clears rejected credentials but preserves them after a server error", async () => {
+    const replies = [
+      () => json(200, { code: 0, data: { access_token: "secret-access" } }),
+      () => json(503, { message: "persistent-secret" }),
+      () => json(401, { message: "persistent-secret" }),
+    ];
+    const gateway = exchange(() => {
+      const reply = replies.shift();
+      if (reply === undefined) {
+        throw new Error("unexpected sso call");
+      }
+      return reply();
+    });
+    const store = new MemoryCredentialStore();
+    const auth = WorkerAuth.persistentToken("persistent-secret", "device", store, {
+      fetch: gateway.fetch,
+    });
+    await auth.authenticate("https://example.test");
+
+    const unavailable = await auth.refresh().catch((error: unknown) => error);
+    expect(unavailable).toBeInstanceOf(AuthenticationError);
+    expect(String(unavailable)).not.toContain("persistent-secret");
+    expect(String(unavailable)).not.toContain("secret-access");
+    expect(auth.accessToken()).toBe("secret-access");
+    expect(store.credentials).toBeDefined();
+
+    const rejected = await auth.refresh().catch((error: unknown) => error);
+    expect(rejected).toBeInstanceOf(AuthenticationError);
+    expect(String(rejected)).not.toContain("persistent-secret");
+    expect(auth.accessToken()).toBe("");
+    expect(store.credentials).toBeUndefined();
+    expect(store.clearCalls).toBe(1);
+    expect(gateway.ssoCalls()).toBe(3);
+  });
+
+  it("uses stored credentials when no token is given", async () => {
+    const persistent = WorkerAuth.persistentToken(
+      "",
+      "",
+      new MemoryCredentialStore(
+        new PersistentCredentials("persistent", "stored-device", "old-access"),
+      ),
+    );
+    expect(persistent.deviceId).toBe("stored-device");
+    expect(persistent.accessToken()).toBe("old-access");
+    expect(persistent.humanAccount).toBe(true);
+    expect(persistent.supportsRefresh).toBe(true);
+  });
+
+  it("requires token, device and base URL for an exchange", async () => {
+    const auth = WorkerAuth.persistentToken("persistent", "", new MemoryCredentialStore());
+    await expect(auth.authenticate("https://example.test")).rejects.toThrow(
+      "Persistent token, device_id and base_url are required",
+    );
+    await expect(auth.authenticate("   ")).rejects.toThrow(ConfigurationError);
+  });
+});
+
+describe("static worker auth", () => {
+  it("does not refresh and retries nothing", async () => {
+    const auth = WorkerAuth.apiKey("static-secret");
+    let attempts = 0;
+    const unauthorized = async (): Promise<never> => {
+      attempts += 1;
+      throw new ApiError(401);
+    };
+
+    expect(await auth.refresh()).toBe(false);
+    expect(auth.supportsRefresh).toBe(false);
+    expect(auth.humanAccount).toBe(false);
+    expect(auth.deviceId).toBeUndefined();
+    await expect(auth.executeWithRetry(unauthorized)).rejects.toThrow(ApiError);
+    expect(attempts).toBe(1);
+    await auth.authenticate("https://example.test", "https://sso.example.test");
+    expect(auth.accessToken()).toBe("static-secret");
+  });
+
+  it("rejects a blank token", () => {
+    expect(() => WorkerAuth.jwt("  ")).toThrow(ConfigurationError);
+    expect(new StaticWorkerAuth("jwt").accessToken()).toBe("jwt");
+  });
+
+  it("retries a non-401 failure zero times", async () => {
+    const auth = WorkerAuth.apiKey("static-secret");
+    let attempts = 0;
+    await expect(
+      auth.executeWithRetry(async () => {
+        attempts += 1;
+        throw new ApiError(500);
+      }),
+    ).rejects.toThrow(ApiError);
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("gateway login page", () => {
+  it("refreshes persistent credentials once through the 401 path", async () => {
+    let ssoCalls = 0;
+    let calls = 0;
+    const fetchImpl = fakeFetch((url) => {
+      if (url.pathname === "/xeai/sso/salt") {
+        return SALT();
+      }
+      if (url.pathname === "/xeai/sso") {
+        ssoCalls += 1;
+        return json(200, { code: 0, data: { access_token: "access-2" } });
+      }
+      calls += 1;
+      return calls === 1 ? loginPage() : json(200, { ok: true });
+    });
+    const auth = WorkerAuth.persistentToken(
+      "persistent-secret",
+      "device",
+      new MemoryCredentialStore(),
+      { fetch: fetchImpl },
+    );
+    await auth.authenticate("https://example.test");
+    const client = new RestClient("https://example.test", {
+      accessToken: () => auth.accessToken(),
+      onUnauthorized: async () => {
+        await auth.refresh();
+      },
+      fetch: fetchImpl,
+    });
+
+    expect(await auth.executeWithRetry(() => client.get("/api/v1/thing"))).toEqual({ ok: true });
+    expect(ssoCalls).toBe(2);
+    expect(calls).toBe(2);
+    expect(auth.accessToken()).toBe("access-2");
+    await client.close();
+  });
+
+  it("is a 401 for credentials that cannot refresh", async () => {
+    const auth = WorkerAuth.apiKey("token-secret");
+    let calls = 0;
+    const client = new RestClient("https://example.test", {
+      accessToken: () => auth.accessToken(),
+      fetch: fakeFetch(() => {
+        calls += 1;
+        return loginPage();
+      }),
+    });
+
+    const error = await auth
+      .executeWithRetry(() => client.get("/api/v1/thing"))
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).detail).toEqual({ detail: LOGIN_PAGE_DETAIL });
+    expect(calls).toBe(1);
+    await client.close();
+  });
+});
+
+describe("abnormal exchange responses", () => {
+  const abnormal: [string, () => Response][] = [
+    ["login page", loginPage],
+    ["non-JSON 2xx", () => new Response("not json", { status: 200 })],
+    [
+      "broken JSON 2xx",
+      () =>
+        new Response('{"broken"', {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    ],
+    [
+      "redirect to login",
+      () => new Response(null, { status: 302, headers: { Location: "/login" } }),
+    ],
+  ];
+
+  for (const [name, reply] of abnormal) {
+    it(`reports ${name} as a login page without touching the store`, async () => {
+      let saltCalls = 0;
+      const store = new MemoryCredentialStore();
+      const auth = WorkerAuth.persistentToken("persistent-secret", "device", store, {
+        fetch: fakeFetch(() => {
+          saltCalls += 1;
+          return reply();
+        }),
+      });
+
+      const error = await auth
+        .authenticate("https://example.test")
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(AuthenticationError);
+      expect((error as Error).message).toBe(LOGIN_PAGE_DETAIL);
+      expect(saltCalls).toBe(1);
+      expect(store.clearCalls).toBe(0);
+    });
+  }
+
+  it("does not clear the store on an incomplete response", async () => {
+    const store = new MemoryCredentialStore();
+    const auth = WorkerAuth.persistentToken("persistent-secret", "device", store, {
+      fetch: fakeFetch((url) =>
+        url.pathname.endsWith("/salt")
+          ? json(200, { code: 0, data: { ticket: "ticket" } })
+          : SALT(),
+      ),
+    });
+    await expect(auth.authenticate("https://example.test")).rejects.toThrow(
+      "Persistent credential exchange failed (TransportError)",
+    );
+    expect(store.clearCalls).toBe(0);
+  });
+});
+
+describe("principal credential", () => {
+  it("overlays the credential in its own header", () => {
+    const auth = WorkerAuth.apiKey("secret").withPrincipalCredential("  TYAC-abc123  ");
+    expect(auth.principalCredential).toBe("TYAC-abc123");
+    expect(auth.principalCredentialHeaders()).toEqual({
+      [PRINCIPAL_CREDENTIAL_HEADER]: "TYAC-abc123",
+    });
+    expect(auth.humanAccount).toBe(false);
+    expect(WorkerAuth.apiKey("secret").principalCredentialHeaders()).toEqual({});
+    expect(WorkerAuth.apiKey("secret").principalCredential).toBeUndefined();
+  });
+
+  for (const value of ["abc", "bearer xyz", "token-value"]) {
+    it(`rejects ${JSON.stringify(value)} without echoing it`, () => {
+      const auth = WorkerAuth.apiKey("secret");
+      let raised: unknown;
+      try {
+        auth.withPrincipalCredential(value);
+      } catch (error) {
+        raised = error;
+      }
+      expect(raised).toBeInstanceOf(ConfigurationError);
+      expect((raised as Error).message).toContain("tyac-");
+      expect((raised as Error).message).not.toContain(value);
+      expect(auth.principalCredential).toBeUndefined();
+    });
+  }
+
+  it("rejects a credential that is only the prefix", () => {
+    const auth = WorkerAuth.apiKey("secret");
+    expect(() => auth.withPrincipalCredential("tyac-")).toThrow(ConfigurationError);
+    expect(auth.principalCredentialHeaders()).toEqual({});
+  });
+
+  it("exchanges and refreshes at the auth base URL", async () => {
+    const seen: string[] = [];
+    const auth = WorkerAuth.persistentToken("pt-1", "device-1", new MemoryCredentialStore(), {
+      fetch: fakeFetch((url, init) => {
+        seen.push(url.host + url.pathname);
+        if (url.pathname.endsWith("/salt")) {
+          return json(200, { code: 0, data: { ticket: "t", value: "salt" } });
+        }
+        expect(new URLSearchParams(String(init.body)).get("sign")).toBe(
+          createHash("sha256").update("device-1salt").digest("base64"),
+        );
+        return json(200, { code: 0, data: { access_token: "jwt-1" } });
+      }),
+    });
+
+    await auth.authenticate("https://business.example.test/api/", "https://sso.example.test/gw/");
+    expect(auth.accessToken()).toBe("jwt-1");
+    expect(await auth.refresh()).toBe(true);
+    expect(seen).toEqual([
+      "sso.example.test/gw/xeai/sso/salt",
+      "sso.example.test/gw/xeai/sso",
+      "sso.example.test/gw/xeai/sso/salt",
+      "sso.example.test/gw/xeai/sso",
+    ]);
+  });
+});
+
+describe("encrypted file credential store", () => {
+  const fields = (value: PersistentCredentials | undefined): string[] | undefined =>
+    value === undefined ? undefined : [value.persistentToken, value.deviceId, value.accessToken];
+
+  it("round trips with owner-only files and a new ciphertext per save", () => {
+    const root = temporaryDirectory();
+    const workspace = path.join(root, "workspace");
+    const credentialFile = path.join(root, "secure", "credentials.bin");
+    const keyFile = path.join(root, "secure", "key.bin");
+    const store = new EncryptedFileCredentialStore(credentialFile, keyFile, { workspace });
+    const credentials = new PersistentCredentials("persistent-secret", "device", "access-secret");
+    expect(store.load()).toBeUndefined();
+
+    store.save(credentials);
+    const firstCiphertext = readFileSync(credentialFile);
+    expect(fields(store.load())).toEqual(fields(credentials));
+
+    store.save(credentials);
+    expect(readFileSync(credentialFile).equals(firstCiphertext)).toBe(false);
+
+    expect(String(credentials)).toBe("PersistentCredentials(<redacted>)");
+    expect(JSON.stringify(credentials)).not.toContain("persistent-secret");
+    expect(JSON.stringify({ credentials })).not.toContain("persistent-secret");
+    if (process.platform !== "win32") {
+      expect(statSync(credentialFile).mode & 0o777).toBe(0o600);
+      expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+    }
+
+    writeFileSync(credentialFile, Buffer.concat([readFileSync(credentialFile), Buffer.from("x")]));
+    let invalid: unknown;
+    try {
+      store.load();
+    } catch (error) {
+      invalid = error;
+    }
+    expect(invalid).toBeInstanceOf(AuthenticationError);
+    expect(String(invalid)).not.toContain("persistent-secret");
+
+    store.clear();
+    expect(store.load()).toBeUndefined();
+    store.clear();
+  });
+
+  it("warns when a credential file is readable by others", () => {
+    const root = temporaryDirectory();
+    const warnings: string[] = [];
+    const store = new EncryptedFileCredentialStore(
+      path.join(root, "credentials"),
+      path.join(root, "key"),
+      {
+        logger: {
+          debug: () => {},
+          info: () => {},
+          error: () => {},
+          warn: (message: string) => warnings.push(message),
+        },
+      },
+    );
+    store.save(new PersistentCredentials("p", "d", "a"));
+    chmodSync(path.join(root, "credentials"), 0o644);
+
+    store.load();
+
+    expect(warnings.some((message) => message.includes("0600"))).toBe(true);
+    expect(warnings.join("\n")).not.toContain(root);
+  });
+
+  it("rejects the workspace, a shared path and a key that is not 32 bytes", () => {
+    const root = temporaryDirectory();
+    mkdirSync(path.join(root, "workspace"));
+    expect(
+      () =>
+        new EncryptedFileCredentialStore(
+          path.join(root, "workspace", "credentials"),
+          path.join(root, "key"),
+          { workspace: path.join(root, "workspace") },
+        ),
+    ).toThrow(/outside the ordinary workspace/);
+    expect(
+      () => new EncryptedFileCredentialStore(path.join(root, "same"), path.join(root, "same")),
+    ).toThrow(ConfigurationError);
+
+    const store = new EncryptedFileCredentialStore(
+      path.join(root, "secure", "credentials"),
+      path.join(root, "secure", "key"),
+    );
+    store.save(new PersistentCredentials("persistent", "device", "access"));
+    writeFileSync(path.join(root, "secure", "key"), Buffer.from("short-key"));
+    expect(() => store.load()).toThrow("Credential encryption key is invalid");
+  });
+
+  it("rejects a payload that is not a credential object", () => {
+    const root = temporaryDirectory();
+    const store = new EncryptedFileCredentialStore(
+      path.join(root, "credentials"),
+      path.join(root, "key"),
+    );
+    store.save(new PersistentCredentials("p", "d", "a"));
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", readFileSync(path.join(root, "key")), nonce);
+    const sealed = Buffer.concat([cipher.update("[1,2]"), cipher.final(), cipher.getAuthTag()]);
+    writeFileSync(path.join(root, "credentials"), Buffer.concat([nonce, sealed]));
+    expect(() => store.load()).toThrow("Encrypted worker credentials are invalid");
+  });
+});

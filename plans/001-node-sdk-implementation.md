@@ -1,6 +1,6 @@
 # TaiyiFlow Node SDK 实施计划
 
-> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 7 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地；可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器已落地，Phase 8 待实施。
+> 状态：**D1–D9 已于 2026-12-12 按建议定案（均为 A）**；Phase 0 至 Phase 7 已完成（离线，真实平台验收项待联调），M1 核心对话已具备离线闭环，客户端工具调度、审批、内置插件与执行控制、断线恢复、有界 Outbox 已落地；REST 能力客户端、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 已落地；可选协同连接、Schedule 插件与工具、任务执行器、平台回报与 Schedule 任务处理器已落地；常驻数字员工 `DigitalWorker`、三种认证形态与加密凭证存储、完整的 Agent 会话任务处理器、受控子任务、YAML 配置、扩展加载与 Worker CLI 已落地，Phase 9–10 待实施。
 > 制定日期：2026-12-12
 > 参考实现：`../taiyiflow-pythonsdk`（主要移植来源）、`../taiyiflow-javasdk`（功能与可靠性语义的原始来源）
 > 协议权威：`../taiyiflow-dev` 后端实现
@@ -173,7 +173,7 @@ try {
 | `interrupt()`                                          | 同名方法                                                                               | 仅取消本地执行与流资源                                 |
 | `wait(timeout=None)`                                   | `wait({ timeoutMs?, signal? })`                                                        | 等待会话结束                                           |
 | `aclose()` / `shutdown()`                              | `close()`                                                                              | 幂等释放资源                                           |
-| `worker.start()` / `aclose()`                          | `start()` / `stop()`                                                                   | 明确生命周期与资源所有权                               |
+| `worker.start()` / `aclose()`                          | `start()` / `close()`；另有 `wait()`、`pause()` / `resume()`、`drain(timeoutMs)`       | 明确生命周期与资源所有权                               |
 | `flow_adapter=`                                        | `flowAdapter`                                                                          | 定制新执行首帧的回调，attach/resume 不经过             |
 | `FlowRunClient` 与各能力客户端                         | 同名类，均以 `RestClient` 构造                                                         | 同步与异步 Flow 执行、REST 能力面，见 4.9              |
 | `SkillManager` / `SkillSynchronizer` / `SkillSupplier` | 同名类                                                                                 | SKILL 的本地与平台管理、安装同步、按请求供应，见 4.9   |
@@ -183,8 +183,12 @@ try {
 | `CollaborationPlugin(...)` | `new CollaborationPlugin(baseUrl, init)`，`start()` / `close()` | 显式启动的可选协同连接，见 4.10 |
 | `collaboration.schedule.SchedulePlugin` | `new SchedulePlugin(collaboration, { logger? })`，`schedule`、`scheduleOnce`、`cancel` | 按协同链路的时钟运行回调并各自回报结果 |
 | `ScheduleTools` | `new ScheduleTools(rest, route?)` 或 `ScheduleTools.register(plugins, rest, route?)` | 六个定时任务内置工具，见 4.10 |
-| `AgentSessionTaskHandler` | `new ScheduleTaskHandler(agentFor, { onControl?, recoveryDelaysMs?, logger? })` | 执行定时任务派发：agent/ask/plan/command 四种模式，见 4.10 |
+| `AgentSessionTaskHandler` | `new AgentSessionTaskHandler(agentFor, init)`（Phase 7 导出时名为 `ScheduleTaskHandler`） | 执行定时任务与普通任务派发：agent/ask/plan/command 四种模式、默认 Flow 路由、挂起等待、被动接管与检查点续跑，见 4.10、4.11 |
 | `TaskExecutor` / `PlatformTaskReporter` | 同名类：`new TaskExecutor(handler, reporter, { registryCapacity?, logger? })`、`new PlatformTaskReporter(rest)` | 先回报 running 再执行；终态回报失败进入 `REPORT_UNKNOWN` |
+| `DigitalWorker(...)` | `new DigitalWorker(init)`：`start()`、`wait()`、`pause()`、`resume()`、`drain(timeoutMs)`、`close()` | 常驻数字员工：身份、协同连接、任务调度、恢复对账与观测 Hook，见 4.11 |
+| `WorkerAuth` / 凭证存储 | `WorkerAuth.apiKey(...)`、`.jwt(...)`、`.persistentToken(token, deviceId, store, init?)`、`.withPrincipalCredential(...)`；`EncryptedFileCredentialStore` | API Key、JWT、persistentToken 与 `tyac-` 接入凭证，401 换牌，独立加密凭证存储，见 4.11 |
+| `SubtaskOrchestrator` / `run_subtask` | `new SubtaskOrchestrator(rest, plugins, dispatcher?, init)` | 受控子任务：模式只降不升、能力快照、本地与远程投递、取消与超时，见 4.11 |
+| `runWorker(configPath, init?)` / `taiyiflow-worker` | `runWorker(path, { secrets?, load?, logger?, signal? })`；CLI `taiyiflow-worker --config deploy/worker.yml` | YAML 配置、扩展动态加载与进程入口，见 4.11 |
 
 类名 `TaiyiAgent`、`DigitalWorker`、`AgentSession` 与两份参考 SDK 保持一致，便于跨语言对照。
 
@@ -312,7 +316,7 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 
 ### 4.10 Phase 7 冻结的协同与 Schedule 语义
 
-以下语义已随 Phase 7 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`CollaborationPlugin`、`SchedulePlugin`、`ScheduleRoute`、`ScheduleTools`、`TaskExecutor`、`PlatformTaskReporter`、`ScheduleTaskHandler` 及其常量与类型均从包根导出。线上封套与端点沿用 5.5 的协议核查结论。
+以下语义已随 Phase 7 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`CollaborationPlugin`、`SchedulePlugin`、`ScheduleRoute`、`ScheduleTools`、`TaskExecutor`、`PlatformTaskReporter`、`AgentSessionTaskHandler`（Phase 7 导出时名为 `ScheduleTaskHandler`）及其常量与类型均从包根导出。线上封套与端点沿用 5.5 的协议核查结论。
 
 - **协同连接是可选项**：`new CollaborationPlugin(baseUrl, init)` 只保存配置，`await start()` 才连接；默认构造的 `TaiyiAgent` 不建立协同 WS。握手不带 register 首帧，收到 `connection.ready` 后连接才可用；握手失败以 `connection.error` 封套返回。心跳间隔 30 秒，入站静默 90 秒视为断连，重连基础延迟 5 秒、上限 60 秒，连接超时 10 秒，派发版本去重表最多保留 4096 项，均可在 `CollaborationInit` 中以毫秒为单位覆盖。`device-type` 取 `node`。
 - **事件与处理器**：任务、任务取消、定时任务取消、任务快照、release push、通知、恢复请求、检查点状态与踢出都有各自的订阅方法。任务处理器签名为 `(task, signal)`：`close()` 或断开时不等待仍在运行的任务处理器，取消经 `AbortSignal` 传达。被踢出后由客户端关闭自己的连接，不再重连。重连只恢复连接，不会自行重放任务或启动执行。
@@ -320,8 +324,22 @@ Phase 1 的范围取舍：Worker 协同任务模型（`TaskDispatch`、`TaskCanc
 - **定时任务工具**：`ScheduleTools` 注册 `schedule_list`、`schedule_create`、`schedule_update`、`schedule_delete`、`schedule_toggle`、`schedule_runs` 六个内置工具，与其他工具经过同一条权限、Hook 与回报链。创建与更新时的客户端类型、客户端与设备标识及通知发起主体取自 `ScheduleRoute`；`ScheduleRoute.worker(clientId, deviceId)` 构造 Worker 场景的路由。失败结果携带脱敏后的错误文本。
 - **任务执行器**：`TaskExecutor` 先回报 `running`，回报成功后才调用任务处理器。`running` 回报失败时任务不执行：已请求取消的按取消收尾，否则进入 `REPORT_UNKNOWN`。任务状态为 `queued`、`running`、`paused`、`success`、`failed`、`timeout`、`cancelled` 或 `report_unknown`；终态回报失败一律进入 `REPORT_UNKNOWN`，之后只补传结果，绝不重新执行任务。`flushUnknownReports` 重传这些结果，`reconcile` 按平台快照把状态未知的任务对账为终态。同一任务的重复派发只执行一次，版本号更高的派发重新执行。执行登记表的容量有界（默认 1024），已满时优先淘汰终态记录。取消只对登记表内版本匹配的任务生效；取消请求早于派发到达时暂存，并在派发后生效。忽略取消信号的处理器会被放弃，其迟到的结果不再回报。
 - **平台回报**：`PlatformTaskReporter(rest)` 的状态回报走 REST；定时任务（带 `run_record_id` 的派发）的 `running`、`success`、`failed`、`timeout`、`cancelled` 优先走协同 WS 的状态发送器，未接入发送器时改走 `POST /api/v1/agents/client/schedules/runs/{runRecordId}/report`，且 REST 回报同样携带 `duration_ms`。终态与平台已有终态冲突时抛 `ReportConflictError`，不覆盖平台记录。非定时任务的 `cancelled` 不直接改写状态：平台已是 `cancelled` 时直接确认，否则经 REST feedback 提交，再经协同 WS 发送取消状态；两条通道都不可用时抛 `TransportError`，由调用方稍后重试。
-- **定时任务处理器**：`ScheduleTaskHandler` 按 `request_mode` 路由。`agent`、`ask`、`plan` 以对应的请求类型发起对话，`reasoning` 与 `model` 取自派发的 `metadata`，其他取值视为未设置。`command` 把提示词作为 `shell_exec` 调用交给工具调度器，因此命令白名单、危险命令守卫、权限与 Hook 全部生效。`timeout_seconds` 是客户端预算，缺省 300 秒；预算耗尽时只中断本地执行并抛 `TaskTimeoutError`，不调用服务端取消。新会话按「定时任务标题：{名称}」命名，已有会话复用且不再命名，同一会话的定时任务串行执行。结果的 `summary` 取最后一条可见回复，去掉思考内容并截断到 100 字。
+- **定时任务处理器**：`AgentSessionTaskHandler` 按 `request_mode` 路由。`agent`、`ask`、`plan` 以对应的请求类型发起对话，`reasoning` 与 `model` 取自派发的 `metadata`，其他取值视为未设置。`command` 把提示词作为 `shell_exec` 调用交给工具调度器，因此命令白名单、危险命令守卫、权限与 Hook 全部生效。`timeout_seconds` 是客户端预算，缺省 300 秒；预算耗尽时只中断本地执行并抛 `TaskTimeoutError`，不调用服务端取消。新会话按「定时任务标题：{名称}」命名，已有会话复用且不再命名，同一会话的定时任务串行执行。结果的 `summary` 取最后一条可见回复，去掉思考内容并截断到 100 字。
 - **断连恢复**：对话中途断连且会话处于断开状态时，处理器在剩余预算内按阶梯重试（1、2、5、10、20、30 秒，之后保持 30 秒）。每轮先确认平台上的运行记录：记录已是终态时抛 `TaskDetachedError` 且不回报；被更新的运行取代或定时任务已停用时抛 `TaskCancelledError`。随后发现网络冻结的检查点并通过 `resume(checkpoint)` 续跑，不重新发送提示词。服务端已停止执行时以「连接中断，自动恢复未成功」失败；检查点发现失败只按自己的计数退避，不消耗轮次。恢复不调用服务端取消。
+
+### 4.11 Phase 8 冻结的 Worker 语义
+
+以下语义已随 Phase 8 落地并由测试固定；后续阶段不得静默更改，确需调整时先更新本节并登记变更记录。`DigitalWorker`、`WorkerRuntime`、`WorkerAuth`、`EncryptedFileCredentialStore`、`WorkerIdentity`、`AgentSessionTaskHandler`、`SubtaskOrchestrator`、`TaskResultReconciler`、`WorkerApprovalHook`、`HealthServer`、`WorkerHook` 与 `WorkerEvent` 均从包根导出。
+
+- **生命周期**：`start()` 只能调用一次，顺序为解析协同客户端类型、认证、身份登记与校验、加载平台配额、建立协同连接；连接就绪后依次补传 Outbox、对账死信与状态未知的回报、恢复断线会话，然后才开始接收任务，最后触发 `onReady`。`pause()` / `resume()` 是显式的本地暂停，重连不解除暂停。`close()` 拒绝新任务并等待在途任务，等待超时抛 `RequestTimeoutError`，但不取消平台任务；在途任务被本地脱离，保持平台侧的 RUNNING，不回报终态。`recoveryPolicy` 默认 AUTO。
+- **任务路由与默认 Flow**：`remote_task`、`dialogue_subtask`、`todo` 与定时任务交给 `AgentSessionTaskHandler`，配置了自定义 `taskHandler` 时优先使用它。同一 Flow 与会话的任务串行执行。派发缺少 `flow_id` 时使用配置的默认 Flow；默认值 `SERVER_DEFAULT` 表示取 `/api/v1/config` 的 `default_flow_id`；两者都没有时抛 `ConfigurationError`，任务不执行。显式的 `flow_id` 不改写。todo 的 Flow 必须与 Worker 绑定的默认 Flow 一致。
+- **认证形态**：`WorkerAuth.apiKey()` 与 `.jwt()` 是静态凭证，401 不换牌也不重试。`WorkerAuth.persistentToken(token, deviceId, store)` 按 salt → 签名 → `access_token` 换牌，换牌地址取 `authBaseUrl`（未设置时用 `baseUrl`）；401 触发一次换牌并重试一次，并发的 401 共享同一次换牌。`withPrincipalCredential()` 叠加 `tyac-` 接入凭证，只经 `X-Taiyi-Principal-Credential` 头发送，不能调用 `/agents/client/principals/*`（todo 派发、知会与通知策略）。persistentToken 属于人类账号，协同握手的客户端类型默认为 `text`，不能自报 `assistant` 或 `agentbot`，该检查在任何网络请求之前完成。因接入凭证失效被踢出时，经 `onError("credential", …)` 提示操作者更换凭证并重启。
+- **凭证存储**：persistentToken 的持久凭证只保存在 `EncryptedFileCredentialStore`（AES-256-GCM，32 字节密钥文件，仅所有者可读写），凭证文件与密钥文件必须位于 workspace 之外；令牌不写入 workspace、state 目录、日志或异常。
+- **等待、接管与续跑**：工具挂起的会话保持平台侧的 RUNNING，本地等待外部唤醒，不回报终态。重启后收到 RUNNING 快照时，`adoptWaitingTask(task)` 只读查询等待中的工具调用并以 `attachWaiting(runId)` 被动接管，不重放任何内容。平台发来的恢复通知依次回答 `already_running`、`ignored_stale` 或在续跑流的首个事件之后回答 `accepted`；通知早于原流结束时先挂起，待会话冻结后再处理，关闭时丢弃挂起的通知。接管任务的结果经 `TaskExecutor.completeAdopted` 只回报一次，绝不重新执行。
+- **审批与观测**：审批默认走平台通道；配置了本地 `approvalHandler` 时必须同时配置 `approvalAudit`，否则 ASK 失败关闭，平台已裁决的调用不再写入本地审计。`WorkerHook` 提供 `onReady`、`onStop`、`onTaskStart`、`onTaskFinish`、`onTaskWaiting`、`onNotification`、`onError`、`onEvent`；回调抛错不影响任务执行，并转为 `onError`。事件只有连接、任务、Outbox、错误四类，只含标识、状态与脱敏后的错误文本；没有配置 Hook 时不产生事件。
+- **结果对账**：收到 `task_result` 通知后，`TaskResultReconciler` 只读查询平台上的任务记录：平台与本地终态一致时不动作，不一致时补报一次；查询失败按冷却时间退避。本 Worker 派发的 todo 直接记录平台回传的终态，不再查询。
+- **受控子任务**：`run_subtask` 的子任务请求模式只能持平或低于父请求（`ask` < `plan` < `agent`）。能力快照冻结父请求的推理、联网、知识库、技能与工具声明；MCP 服务的连接配置不进入快照，由 `subtaskMcpResolver` 按名称解析，未配置解析器时失败关闭。目标为本 Worker 的子任务在本地执行；其余经平台投递并轮询。创建请求的响应丢失时按幂等键或子会话标识只读对账，找不到对应任务时结果为 `unknown` 且不执行。超时先在平台取消子任务再返回 `timeout`；父请求取消时取消已创建的子任务并抛出取消原因。批量结果按传入顺序的索引聚合。平台配额 `max_parallelism_subtask` 为 0 时不提供该工具。
+- **配置与进程入口**：YAML 配置的键接受短横线与下划线两种写法，不认识的键直接报错。密钥字段只写环境变量的名称。扩展按 `路径#导出名` 用 `import()` 加载，类不加参数实例化，相对路径相对于工作目录。CLI `taiyiflow-worker` 的退出码为 0 或 2。健康检查只响应 `GET /health`，默认不开启。
 
 ### 5.1 对话与 REST
 
@@ -436,7 +454,7 @@ Phase 5 相对 Python SDK 没有引入新的刻意偏差。
 | SKILL 的解析与打包依赖 | 使用 Python 自身的 YAML 与 zip 实现                                                     | 新增运行时依赖 `yaml`、`adm-zip`（开发依赖 `@types/adm-zip`）                                                         | Node 不重复实现 YAML 解析与 zip 读写                                  |
 | 内置技能目录           | `BundledSkillProvider` 自带默认目录                                                     | 只读取调用方显式给出的目录，不做隐式发现                                                                              | 内置技能随应用分发，由应用决定位置                                    |
 | 技能安装报告           | `install_source`、`client_platform` 取 Python SDK 的标识                                | 取 `"node-sdk"`、`"node"`                                                                                             | 平台按来源区分安装渠道                                                |
-| 服务通道地址           | `resolve_service_base_url` 已接入 Agent 配置                                            | `resolveServiceBaseUrl` 已导出，尚未接入 `AgentOptions`                                                               | 该地址只在服务通道场景使用，随协同或 Worker 阶段接入                  |
+| 服务通道地址           | `resolve_service_base_url` 已接入 Agent 配置                                            | `resolveServiceBaseUrl` 已导出，尚未接入 `AgentOptions`；Worker 配置拒绝 `service_base_url`                           | 基线 Python SDK 内也没有调用方；工具结果统一经 `base_url` 回报        |
 
 ### 5.10 Phase 7 相对 Python 的偏差登记
 
@@ -454,13 +472,13 @@ Phase 5 相对 Python SDK 没有引入新的刻意偏差。
 | Schedule 工具的组织     | 模块级函数与单独的路由参数                                                        | `ScheduleTools(rest, route?)` 的实例方法与 `static register`；`ScheduleRoute` 由初始化对象构造，另有 `static worker`                                                     | 与其他内置插件的注册方式一致                            |
 | Schedule 工具的失败结果 | 缺少 `flow_id` 时抛出异常；空对象响应被视为无结果                                 | `list` 返回失败结果；toggle 把空对象 `{}` 视为无结果；超时参数的数字字符串按正则识别；错误文本为 `redact(error.message)`                                                 | 工具失败以结果表达，不中断对话                          |
 | 任务取消的机制          | 取消 asyncio 任务                                                                 | 每次执行一个 `AbortController`；处理器签名为 `execute(task, progress, signal)`；忽略信号的处理器被放弃，其迟到的拒绝被吞掉                                               | Node 没有可取消的任务对象                               |
-| `attach()`              | `TaskExecutor.attach(task, handler, ...)` 接管已开始的任务                        | 无 `attach()`；`completeAdopted(task, result, error?)` 只补写已有执行的结果                                                                                              | 接管语义随 Phase 8 的 Worker 恢复对账一起定稿           |
+| `attach()`              | `TaskExecutor.attach(task, handler, ...)` 接管已开始的任务                        | 无 `attach()`；`completeAdopted(task, result, error?)` 只补写已有执行的结果。重启后的接管由 `AgentSessionTaskHandler.adoptWaitingTask` 被动完成，见 4.11                 | 接管语义已随 Phase 8 定稿：不重放，只续跑或补写结果     |
 | 无等待执行              | `execute_detached(task, ...)`                                                     | `run(task)`，返回 `{ task_id, status, result, error }` 且不抛出                                                                                                          | 与 `TaskExecutor.run` 的命名一致                        |
 | 任务状态异常            | `status_code`                                                                     | `ApiError.status`                                                                                                                                                        | 与 4.3 的异常层级一致                                   |
-| 回报时的认证重试        | `WorkerAuth.execute_with_retry` 包裹状态回报                                      | Phase 7 的回报器直接使用 `RestClient`，只保留其单次 401 换牌重试                                                                                                         | 认证与换牌策略随 Phase 8 的身份 SPI 引入                |
-| 取消状态的 REST 提交    | 经身份封装器提交 feedback                                                         | `setCancelledFeedbackIdentity(clientId, deviceId)` 设置标识后提交                                                                                                        | 同上                                                    |
+| 回报时的认证重试        | `WorkerAuth.execute_with_retry` 包裹状态回报                                      | 回报器使用 Worker 的 `RestClient`，401 时触发一次 `WorkerAuth` 换牌并重试，不按阶段包裹回报方法                                                                          | 换牌对全部 REST 调用一致生效，无需逐个包裹              |
+| 取消状态的 REST 提交    | 经身份封装器提交 feedback                                                         | `setCancelledFeedbackIdentity(clientId, deviceId)` 设置标识后提交；Worker 默认改经协同 WS 发送取消状态                                                                   | 取消确认走协同链路，REST 仅作后备                       |
 | REST 定时任务回报       | REST 回报不带 `duration_ms`                                                       | REST 回报与 WS 回报一样携带 `duration_ms`                                                                                                                                | 后端对两种回报按同一口径保存时长                        |
-| 处理器的范围            | `AgentSessionTaskHandler` 同时处理定时任务、普通任务路由、接管与恢复请求          | `ScheduleTaskHandler` 只处理定时任务派发；其余随 Phase 8 实现                                                                                                            | Phase 7 的范围是协同连接与 Schedule                     |
+| 处理器的范围            | `AgentSessionTaskHandler` 同时处理定时任务、普通任务路由、接管与恢复请求          | 同为 `AgentSessionTaskHandler`（Phase 7 临时名为 `ScheduleTaskHandler`），普通任务路由、接管与恢复请求随 Phase 8 补齐                                                    | 范围分阶段交付，行为与 Python 一致                      |
 | 处理器依赖的 Agent 类型 | 依赖 `TaiyiAgent` 具体类                                                          | 依赖结构化的 `ScheduleAgent` 接口，`TaiyiAgent` 满足该接口                                                                                                               | 便于离线测试，不改变公开行为                            |
 | 会话命名                | 直接调用会话客户端                                                                | 新增 `TaiyiAgent.renameSession(sessionId, sessionName)`                                                                                                                  | 处理器只依赖 Agent 的公开接口                           |
 | command 模式的取消      | 处理器内部自行取消                                                                | 取消信号同时放入工具执行上下文与调度选项                                                                                                                                 | 与 4.7 的取消链一致                                     |
@@ -469,6 +487,30 @@ Phase 5 相对 Python SDK 没有引入新的刻意偏差。
 | 执行器的私有上限        | 可通过替换私有属性调整                                                            | 不开放调整；构造项只有 `registryCapacity` 与 `logger`                                                                                                                    | 私有实现不承诺兼容                                      |
 
 Phase 6 相对 Java SDK 没有引入新的偏差。
+
+### 5.11 Phase 8 相对 Python 的偏差登记
+
+以下各项由测试固定。
+
+| 项                                   | Python 行为                  | Node 行为                                                                                                                     | 原因                                                   |
+| ------------------------------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 时长与初始化项的命名                 | 以秒计，初始化项为下划线命名 | 以毫秒计并以 `Ms` 结尾（如 `timeoutMs`、`pollIntervalMs`、`drainTimeoutMs`）；YAML 中可用毫秒数或 ISO-8601 时长（如 `PT30S`） | 与 4.4 的时长约定一致                                  |
+| 日志                                 | 模块级 `logging`             | 可注入的 `Logger`，库代码不调用 `console`，默认不输出                                                                         | 输出由调用方控制                                       |
+| 健康检查                             | `http.server`                | `HealthServer(status, port = 0, { host, logger })`；请求头超限时返回 431 或直接断开                                           | Node 的 HTTP 解析器有自己的头部上限                    |
+| 认证换牌的传输                       | `httpx` 客户端               | 经可注入的 `fetch` 发起 salt 与换牌请求                                                                                       | 与 4.5 的传输注入方式一致                              |
+| 凭证模型                             | 明文数据类                   | `PersistentCredentials` 的令牌字段已脱敏，密文用 `node:crypto` 的 AES-256-GCM 写入                                            | 不依赖第三方加密库                                     |
+| `WorkerAuth.withPrincipalCredential` | 返回新的认证对象             | 返回自身（`this`）                                                                                                            | 链式配置                                               |
+| 协同连接的创建                       | 必须由调用方传入             | 未传入时 `DigitalWorker` 自行创建 `CollaborationPlugin`                                                                       | 减少最小示例的样板代码                                 |
+| 默认恢复策略                         | MANUAL                       | AUTO                                                                                                                          | 常驻 Worker 需要在重启后自行对账                       |
+| 排队中取消的任务                     | 保持取消状态                 | 状态为 `CANCELLED` 并正常结束，不抛出异常                                                                                     | 取消不是错误                                           |
+| 扩展的引用方式                       | `module:attr`                | `路径#导出名`；类不加参数实例化                                                                                               | 与 ESM 的 `import()` 一致                              |
+| 不支持的配置项                       | 忽略或留待后续               | `service_base_url`、`request.instruction-directories`、`request.client-type` 与非 `disabled` 的 `tools.browser.mode` 直接报错 | 不对未实现的配置静默通过                               |
+| `BundledSkillProvider`               | 自带默认目录                 | 只读取显式给出的目录                                                                                                          | 与 5.9 一致                                            |
+| CLI 的退出码                         | 多种                         | 0（正常停止）或 2（配置或启动失败）                                                                                           | 便于编排层判断                                         |
+| 日志上下文                           | 任意字段                     | 只输出白名单内的上下文字段                                                                                                    | 防止令牌进入日志                                       |
+| 子任务调度器的取消                   | `AbortSignal` 中断调度器     | 调度器不被中断，改为调用取消回调；父请求取消时抛出取消原因                                                                    | 工具链把中止转为失败结果，调度器需先取消平台上的子任务 |
+| 子任务的本地执行结果                 | 处理器返回字典               | 由 `TaskRunResult` 映射为不含 `undefined` 字段的普通对象                                                                      | JSON 中不能出现 `undefined`                            |
+| 工具参数名                           | 线上字段名                   | 保持线上字段名（`timeout_seconds`、`wait_for_completion`）                                                                    | 工具参数由模型按平台约定填写                           |
 
 状态取值：待实施 / 进行中 / 待联调 / 已完成。「离线完成」与「待联调」同义（离线退出条件已满足，真实平台验收项待使用方执行）。只有代码、测试和文档均达到退出条件才可标记已完成。
 
@@ -629,14 +671,29 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 
 ### Phase 8 — DigitalWorker、认证与受控子任务
 
-- 状态：待实施；依赖 Phase 5–7。
-- 实现 Worker SPI、身份校验与登记、任务路由与串行调度、状态回报、审批审计、恢复对账、观测 Hook、显式暂停与恢复。
-- 实现 API Key、JWT、persistentToken 认证，401 换牌，独立加密凭证存储，instance、state 与 workspace 隔离。
-- 实现受控子任务、能力快照、MCP resolver、本地与远程投递、取消与超时、创建不确定性下的只读对账。
-- 实现接入凭证（`tyac-`）、主体身份注入、todo 派发、通知回调与任务结果只读对账。
-- 提供 YAML 配置、扩展动态加载、Worker CLI、Worker 示例与最小部署说明；配置只引用环境变量名称，不写入真实密钥。
-- 形成 **M3：数字员工能力对齐候选版**。
-- 退出条件：Python 与 Java 的 Worker 运行时、任务执行、认证、子任务关键用例均有对照；真实平台任务、审批、恢复由使用方联调确认。
+- 状态：已完成（离线）；真实平台验收项待联调（见下）。依赖 Phase 5–7。
+- 已实现（`src/worker`、`deploy/`、`examples/worker*.ts`，公共入口均从包根导出）：
+  - Worker 运行时：`DigitalWorker` 与 `WorkerRuntime` 提供身份校验与登记、协同连接、任务路由与串行调度、显式暂停与恢复、排空关闭、恢复对账和观测 Hook（`WorkerHook`、`WorkerEvent`）。
+  - 任务处理器：`AgentSessionTaskHandler` 取代 Phase 7 的 `ScheduleTaskHandler`，在定时任务之外补齐普通任务路由、默认 Flow、挂起等待、重启后的被动接管、平台驱动的检查点续跑与 `completeAdopted`。
+  - 认证与凭证：`WorkerAuth` 的 API Key、JWT、persistentToken 三种形态，401 换牌，`tyac-` 接入凭证叠加，`EncryptedFileCredentialStore` 独立加密凭证存储。
+  - 审批、对账与健康：`WorkerApprovalHook`（平台通道优先，本地裁决必须写入平台审计）、`TaskResultReconciler`（任务结果只读对账）、`HealthServer`。
+  - 受控子任务：`SubtaskOrchestrator` 注册 `run_subtask`，含 `SubtaskCapabilitySnapshot`、MCP resolver、本地与远程投递、取消、超时与创建不确定性下的只读对账。
+  - 主体能力：todo 派发、知会发送与通知策略的 REST 入口，接入凭证无权调用。
+  - 配置与入口：`WorkerConfig`（YAML）、`loadWorkerExtensions`、`buildWorker`、`runWorker`、CLI `taiyiflow-worker`、`createJsonLogger`；部署模板 `deploy/worker.yml` 与 `deploy/worker-extensions.mjs`；示例 `examples/worker.ts`、`examples/worker-with-tasks.ts`。
+- 已冻结的语义登记在 4.11，相对 Python 的偏差登记在 5.11；5.10 中标注「随 Phase 8」的四项已在该表内更新结论。
+- 测试（`tests/unit`）：
+  - `worker-auth`：对照 Python `test_worker_auth.py` 与 `test_worker_principal_auth.py`，覆盖换牌、令牌轮换、并发 401 共享换牌、静态凭证不重试、接入凭证的叠加与校验、换牌地址、加密凭证文件的读写与访问权限。
+  - `worker-config`：对照 `test_worker_cli.py`、`test_worker_request_config.py`、`test_worker_permission_config.py` 与 `test_worker_quotas.py` 的配置项，覆盖键名写法、默认值、环境变量引用、扩展加载、各配置段到 Worker 的装配、部署模板本身、健康检查、CLI 入口、日志与启动中断。
+  - `worker-runtime`：对照 `test_worker_runtime.py`，覆盖自定义处理器路由、身份先于连接就绪、动态凭证刷新、取消确认走协同 WS、暂停跨重连保持、关闭时拒绝新任务与排空超时、人类账号自报限制、接入凭证的 REST 白名单、排队中取消。
+  - `worker-support`：覆盖审批通道与审计、任务结果对账、健康检查、事件模型与身份模型校验。
+  - `worker-subtasks`：对照 `test_worker_subtasks.py`，覆盖子任务载荷与能力快照、参数校验、创建结果不确定时的对账、远程轮询、失败与超时、父请求取消、脱离等待、本地投递、并行度，以及对话子任务的请求装配。
+  - `worker-session-tasks`：对照 `test_worker_default_flow.py`、`test_worker_events.py`、`test_worker_suspend_adopt.py` 与 `test_worker_principal.py`，覆盖默认 Flow 的三种来源、等待任务的被动接管、恢复通知的四种回答、早到通知的挂起、接管结果只回报一次、脱离不取消冻结的运行、观测 Hook 与事件、平台配额、许可证到期提示、接入凭证失效提示与主体 REST 调用。
+- `npm run check` 全部通过。
+- 遗留与范围取舍：
+  - 重连通知补投只拉未回执通知的缺口仍未实施（见变更记录）。
+  - `resolveServiceBaseUrl` 仍未接入任何配置（见 5.9）。
+  - 待联调（对应 8.3 的 #6、#7、#9、#10）：协同握手与身份登记、真实任务的接收与回报、persistentToken 的 salt 与换牌（由统一身份认证服务提供）、接入凭证的白名单范围、审批审计记录、重启后的任务接管与恢复通知、todo 派发与通知回调、`run_subtask` 在真实平台上的创建、对账与取消。
+- 退出条件：Python 与 Java 的 Worker 运行时、任务执行、认证、子任务关键用例均有对照；真实平台任务、审批、恢复由使用方联调确认。——离线部分均已满足，联调部分见上。
 
 ### Phase 9 — 浏览器（可选能力）
 
@@ -773,16 +830,17 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 
 ## 11. 变更记录
 
-| 日期       | 内容                                                                                                                                                                                                                                                       |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 日期       | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-12 | 登记重连通知补投的缺口（**已登记，未实施**）：后端 `522a57cf6d` 为 `notification.fetch_recent` 新增可选的 `unacked_only`，Java `8ab0c75` 与 Python `1bb3115` 已跟进，Node 的 `requestNotificationPage` 仍只带 `unread_only: true`。回执与已读是后端的两个独立状态，数字人处理通知后只回执、不调用 `markNotificationRead`，因此已处理的通知会在每次重连时被重复补投，积压超过页数上限时最新的通知取不到。待办：请求补 `unacked_only: true` 并保留 `unread_only: true` 兼容不支持该字段的后端，同步断言请求内容的单测，并在 8.3 登记真实平台验证项；Electron 收到通知即回执，无需跟进 |
-| 2026-12-12 | Phase 7 完成：可选协同连接、Schedule 回调插件与工具、任务执行器、平台回报与 Schedule 任务处理器落地；新增 4.10 登记冻结的语义、5.10 登记相对 Python 的偏差，4.2 补充协同与 Schedule 的入口；`TaiyiAgent` 新增 `renameSession`                              |
-| 2026-12-12 | Phase 6 完成：REST 能力客户端、FlowRun、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 落地；新增 4.9 登记冻结的语义、5.9 登记相对 Python 的偏差，4.2 补充能力客户端、SKILL 与 MCP 的入口；新增运行时依赖 `yaml`、`adm-zip`                           |
-| 2026-12-12 | Phase 5 完成：执行控制、attach/resume/retry/repeat、断线对账、MANUAL/AUTO 恢复、网络冻结识别、恢复租约、有界 Outbox、死信对账与挂起结果客户端落地；新增 4.8 登记冻结的恢复语义、5.8 登记相对 Java 的偏差，4.2 补充 `recoverReport`、`attachWaiting` 等方法 |
-| 2026-12-12 | Phase 4 完成：插件管理器、工具调度、审批、结果回报、权限门控、命令守卫与 File/Search/Shell 插件落地；新增 4.7 登记冻结的工具链语义、5.7 登记刻意偏差，4.2 补充 `registerTool`；Outbox 移到 Phase 5                                                         |
-| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                                                                                                     |
-| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                                                                                                 |
-| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数                                                                            |
-| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                                                                                                      |
-| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                                                                                                  |
-| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                                                                                                     |
+| 2026-12-12 | Phase 8 完成：常驻数字员工 `DigitalWorker`、API Key / JWT / persistentToken 认证与加密凭证存储、完整的 `AgentSessionTaskHandler`（取代 `ScheduleTaskHandler`）、`run_subtask` 受控子任务、任务结果对账、审批审计、观测 Hook、YAML 配置、扩展加载、Worker CLI、部署模板与示例落地；新增 4.11 登记冻结的语义、5.11 登记相对 Python 的偏差，4.2 补充 Worker 入口，5.10 中四项「随 Phase 8」的结论已更新；修复 Worker 以空 Flow 构造 Agent 时被拒绝、导致 `SERVER_DEFAULT` 默认 Flow 不可用的问题                                                                                       |
+| 2026-12-12 | Phase 7 完成：可选协同连接、Schedule 回调插件与工具、任务执行器、平台回报与 Schedule 任务处理器落地；新增 4.10 登记冻结的语义、5.10 登记相对 Python 的偏差，4.2 补充协同与 Schedule 的入口；`TaiyiAgent` 新增 `renameSession`                                                                                                                                                                                                                                                                                                                                                       |
+| 2026-12-12 | Phase 6 完成：REST 能力客户端、FlowRun、SKILL、媒体与交互插件、Streamable HTTP 与 stdio MCP 落地；新增 4.9 登记冻结的语义、5.9 登记相对 Python 的偏差，4.2 补充能力客户端、SKILL 与 MCP 的入口；新增运行时依赖 `yaml`、`adm-zip`                                                                                                                                                                                                                                                                                                                                                    |
+| 2026-12-12 | Phase 5 完成：执行控制、attach/resume/retry/repeat、断线对账、MANUAL/AUTO 恢复、网络冻结识别、恢复租约、有界 Outbox、死信对账与挂起结果客户端落地；新增 4.8 登记冻结的恢复语义、5.8 登记相对 Java 的偏差，4.2 补充 `recoverReport`、`attachWaiting` 等方法                                                                                                                                                                                                                                                                                                                          |
+| 2026-12-12 | Phase 4 完成：插件管理器、工具调度、审批、结果回报、权限门控、命令守卫与 File/Search/Shell 插件落地；新增 4.7 登记冻结的工具链语义、5.7 登记刻意偏差，4.2 补充 `registerTool`；Outbox 移到 Phase 5                                                                                                                                                                                                                                                                                                                                                                                  |
+| 2026-12-12 | 制定计划，登记基线、协议清单、Phase 0–10 与决策点 D1–D9；落地 AGENTS.md、README.md、LICENSE 等基础文件                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 2026-12-12 | D1–D9 按建议定案（均为 A）；同步第 3、4、10 节与 AGENTS.md                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| 2026-12-12 | Phase 3 完成：`TaiyiAgent`、多会话、状态机、有界事件缓冲、Hook 分发与空闲看门狗落地，形成 M1 离线闭环；新增 4.6 登记冻结的会话语义，4.2 的 `createSession` 补充会话级 Hook 参数                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 2026-12-12 | Phase 2 完成：REST、对话 WS、SSE 与 AUTO 协议解析落地；新增 4.5 登记冻结的传输语义与 Node 偏差，5.6 的 `client_type` 与流式事件名定稿                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 2026-12-12 | Phase 1 完成：协议模型、异常层级、配置与 Hook 契约落地；新增 4.4 登记冻结的语义与范围取舍                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 2026-12-12 | Phase 0 完成：工程骨架、契约 fixtures 与 CI 落地；新增 5.6 登记协议核查差异，更正 5.1、5.5；换牌端点归属已由使用方确认                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

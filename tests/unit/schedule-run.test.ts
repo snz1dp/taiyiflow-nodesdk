@@ -10,7 +10,7 @@ import {
   PlatformTaskReporter,
   RestClient,
   ResumableCheckpoint,
-  ScheduleTaskHandler,
+  AgentSessionTaskHandler,
   SessionState,
   StreamEvent,
   SCHEDULE_RECOVERY_DELAYS_MS,
@@ -260,15 +260,15 @@ class FakeAgent {
 function handlerFor(
   agent: FakeAgent,
   onControl?: (task: TaskDispatch, control: TaskControl, registered: boolean) => void,
-): ScheduleTaskHandler {
-  return new ScheduleTaskHandler(() => agent as unknown as ScheduleAgent, {
+): AgentSessionTaskHandler {
+  return new AgentSessionTaskHandler(() => agent as unknown as ScheduleAgent, {
     onControl,
     recoveryDelaysMs: FAST_LADDER,
   });
 }
 
 async function execute(
-  handler: ScheduleTaskHandler,
+  handler: AgentSessionTaskHandler,
   task = scheduleTask(),
   signal = new AbortController().signal,
 ): Promise<Record<string, unknown>> {
@@ -368,7 +368,7 @@ describe("schedule recovery helpers", () => {
   });
 });
 
-describe("ScheduleTaskHandler prompt mode", () => {
+describe("AgentSessionTaskHandler prompt mode", () => {
   it("applies the persisted reasoning and model policy to the chat request", async () => {
     const agent = new FakeAgent();
     const result = await execute(handlerFor(agent));
@@ -571,7 +571,7 @@ class Recorder implements TaskReporter {
   }
 }
 
-describe("ScheduleTaskHandler command mode", () => {
+describe("AgentSessionTaskHandler command mode", () => {
   it("runs the prompt through the shell tool chain with hooks and permissions applied", async () => {
     const seen: string[] = [];
     const agent = new TaiyiAgent({
@@ -590,7 +590,7 @@ describe("ScheduleTaskHandler command mode", () => {
     });
     try {
       const result = await execute(
-        new ScheduleTaskHandler(() => agent),
+        new AgentSessionTaskHandler(() => agent),
         scheduleTask({ request_mode: "command", prompt: "echo hello" }),
       );
       expect(seen).toEqual(["shell_exec"]);
@@ -611,7 +611,7 @@ describe("ScheduleTaskHandler command mode", () => {
       allowedShellCommands: ["echo"],
       permissionPolicy: PermissionPolicy.AUTO,
     });
-    const handler = new ScheduleTaskHandler(() => agent);
+    const handler = new AgentSessionTaskHandler(() => agent);
     try {
       await expect(
         execute(handler, scheduleTask({ request_mode: "command", prompt: "rm -rf /" })),
@@ -696,7 +696,7 @@ describe("ScheduleTaskHandler command mode", () => {
   });
 });
 
-describe("ScheduleTaskHandler disconnect recovery", () => {
+describe("AgentSessionTaskHandler disconnect recovery", () => {
   function disconnected(): FakeAgent {
     const agent = new FakeAgent();
     agent.chat = [chunk("partial"), SessionState.DISCONNECTED];

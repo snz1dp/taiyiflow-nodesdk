@@ -2,7 +2,7 @@
 
 > 面向 Node.js 后台、CLI 与服务的 TaiyiFlow SDK：通过 `TaiyiAgent` 主动驱动平台智能体，通过 `DigitalWorker` 构建可接活、请示、回报和恢复的数字员工。
 
-**当前状态：Phase 0–Phase 7 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
+**当前状态：Phase 0–Phase 8 已完成（离线），尚未在真实平台上联调。** `TaiyiAgent` 已可发起 WS/SSE 流式对话、并行运行多个会话、执行自定义工具与 File/Search/Shell 内置工具，并在写操作前等待确认；执行暂停后可以恢复，断线后可以重接或从检查点续跑，未送达的工具结果会保留并补传。REST 能力客户端、SKILL、媒体理解与用户交互工具、Streamable HTTP 与 stdio MCP 已可用。可选的协同连接、定时任务工具，以及定时任务的执行、回报与断连恢复也已可用。`DigitalWorker` 可以常驻接收平台任务，经身份校验、审批与状态回报执行，并支持受控子任务。下文「目标特性」为设计目标，以 [plans/001-node-sdk-implementation.md](plans/001-node-sdk-implementation.md) 为准。
 
 ## 已实现（Phase 1）
 
@@ -236,7 +236,7 @@ import {
   TaiyiAgent,
   TaskExecutor,
   PlatformTaskReporter,
-  ScheduleTaskHandler,
+  AgentSessionTaskHandler,
 } from "taiyiflow-sdk";
 
 const agent = new TaiyiAgent({
@@ -252,7 +252,7 @@ const rest = new RestClient(process.env.TAIYIFLOW_BASE_URL!, {
 ScheduleTools.register(agent.plugins, rest);
 
 // 执行平台派发的定时任务：先回报 running，再按 agent/ask/plan/command 路由执行。
-const handler = new ScheduleTaskHandler(() => agent);
+const handler = new AgentSessionTaskHandler(() => agent);
 const reporter = new PlatformTaskReporter(rest);
 const executor = new TaskExecutor(handler, reporter);
 
@@ -266,13 +266,59 @@ const outcome = await executor.run(dispatch);
 - 协同连接默认关闭：只有显式创建 `CollaborationPlugin` 并调用 `start()` 才会连接，`TaiyiAgent` 自身不建立协同连接。连接提供心跳、入站静默检测和有界退避重连。
 - `ScheduleTools` 注册 `schedule_list`、`schedule_create`、`schedule_update`、`schedule_delete`、`schedule_toggle` 与 `schedule_runs`，与其他工具经过同一条权限、Hook 与回报链。
 - `TaskExecutor` 只有在平台确认 `running` 之后才执行任务。终态回报失败时任务进入 `report_unknown`，之后调用 `flushUnknownReports()` 只补传结果，不会重新执行任务。
-- `ScheduleTaskHandler` 的 command 模式把提示词交给 `shell_exec`，因此命令白名单与危险命令守卫同样生效。对话中途断连时，处理器在 `timeout_seconds` 预算内从网络检查点续跑，不重新发送提示词，也不取消服务端执行。
+- `AgentSessionTaskHandler` 的 command 模式把提示词交给 `shell_exec`，因此命令白名单与危险命令守卫同样生效。对话中途断连时，处理器在 `timeout_seconds` 预算内从网络检查点续跑，不重新发送提示词，也不取消服务端执行。
+- 以上能力的真实平台行为尚未联调。
+
+## 已实现（Phase 8）：数字员工
+
+```ts
+import { Ability, DigitalWorker, WorkerAuth, WorkerIdentity } from "taiyiflow-sdk";
+
+const workerId = process.env["TAIYIFLOW_WORKER_ID"]!;
+const worker = new DigitalWorker({
+  baseUrl: process.env["TAIYIFLOW_BASE_URL"]!,
+  auth: WorkerAuth.apiKey(process.env["TAIYIFLOW_API_KEY"]!),
+  workspace: process.env["TAIYIFLOW_WORKSPACE"]!,
+  identity: new WorkerIdentity(workerId, "taiyiflow-node-worker"),
+  // 身份治理由使用方负责；校验失败即拒绝启动。
+  identityValidator: {
+    validate: (identity) => {
+      if (identity.workerId !== workerId) {
+        throw new Error("Unexpected worker identity");
+      }
+    },
+  },
+});
+
+await worker.start();
+// Worker 已连接并等待平台任务；同一 workerId 同时只运行一个实例。
+await worker.wait();
+// 停止时先拒绝新任务并等待在途任务，再关闭连接。
+await worker.close();
+```
+
+也可以用配置文件运行 CLI，无需编写代码：
+
+```bash
+npm run build
+node dist/worker/cli.js --config deploy/worker.yml
+# 安装为依赖后：taiyiflow-worker --config deploy/worker.yml
+```
+
+使用要点：
+
+- `start()` 建立协同连接；不调用时 Worker 不连接平台。`pause()`/`resume()` 显式停止和恢复接单，重连后保持暂停状态。
+- 任务先向平台回报 running，成功后才执行；终态回报失败时进入 `report_unknown`，只补传结果，不重新执行。
+- 默认任务由 `AgentSessionTaskHandler` 路由到 flow 会话；传入 `taskHandler` 可接管全部任务。
+- 认证支持 `WorkerAuth.apiKey`、`WorkerAuth.jwt` 与 `WorkerAuth.persistentToken`。持久令牌只保存在 `EncryptedFileCredentialStore`，其文件须放在 workspace 与 state 目录之外。
+- `run_subtask` 工具由 `SubtaskOrchestrator` 提供：子任务不能超出父请求的模式与能力，MCP 服务器只按名称继承并经 `subtaskMcpResolver` 重新解析配置。创建结果不确定时只做只读对账，找不到对应任务就按 `unknown` 返回，不执行。
+- YAML 配置只引用环境变量名称（如 `token-secret: TAIYIFLOW_API_KEY`），扩展通过 `path#export` 动态加载；模板见 [deploy/worker.yml](deploy/worker.yml)。
+- 最小部署：每个 workerId 一个进程，使用进程管理器在 SIGTERM 后等待至少 `execution.drain-timeout` 再强杀；`health_check.port` 为 0 时关闭健康检查端点。
 - 以上能力的真实平台行为尚未联调。
 
 ## 目标特性
 
 - 可选 Chromium 浏览器工具。
-- DigitalWorker、身份 SPI、平台审批、加密凭证与受控子任务。
 
 不要把真实密钥写入源码、示例、配置仓库或日志。
 

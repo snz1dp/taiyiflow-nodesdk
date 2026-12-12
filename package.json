@@ -17,6 +17,9 @@
   "files": [
     "dist"
   ],
+  "bin": {
+    "taiyiflow-worker": "./dist/worker/cli.js"
+  },
   "sideEffects": false,
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",

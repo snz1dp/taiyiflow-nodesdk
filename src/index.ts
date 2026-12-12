@@ -487,7 +487,7 @@ export {
 export {
   SCHEDULE_DEFAULT_TIMEOUT_SECONDS,
   SCHEDULE_RECOVERY_DELAYS_MS,
-  ScheduleTaskHandler,
+  AgentSessionTaskHandler,
   TextSegments,
   checkScheduleRunRecord,
   pickScheduleCheckpoint,
@@ -500,5 +500,91 @@ export {
   type RunRecordState,
   type ScheduleAgent,
   type ScheduleControlRegistrar,
-  type ScheduleTaskHandlerInit,
-} from "./worker/schedule-tasks.js";
+  type AgentSessionTaskHandlerInit,
+} from "./worker/session-tasks.js";
+
+export {
+  ApprovalChannel,
+  WorkerApprovalHook,
+  type ApprovalAudit,
+  type DecisionEvaluator,
+  type WorkerApprovalHookInit,
+} from "./worker/approvals.js";
+
+export {
+  PRINCIPAL_CREDENTIAL_HEADER,
+  PRINCIPAL_CREDENTIAL_PREFIX,
+  PersistentWorkerAuth,
+  StaticWorkerAuth,
+  WorkerAuth,
+  type PersistentWorkerAuthInit,
+} from "./worker/auth.js";
+
+export {
+  type CredentialStore,
+  EncryptedFileCredentialStore,
+  PersistentCredentials,
+  type EncryptedFileCredentialStoreInit,
+} from "./worker/credentials.js";
+
+export { WorkerEvent, WorkerEventKind, type WorkerEventInit } from "./worker/events.js";
+
+export { HealthServer, type HealthServerInit, type StatusProvider } from "./worker/health.js";
+
+export {
+  Ability,
+  WorkerIdentity,
+  WorkerRole,
+  type WorkerIdentityValidator,
+  type WorkerRegistrationRequest,
+  type WorkerRegistrationResult,
+  type WorkerRegistrar,
+} from "./worker/identity.js";
+
+export {
+  TaskResultReconciler,
+  TodoDispatchRegistry,
+  type TaskResultReconcilerInit,
+} from "./worker/reconc.js";
+export {
+  WorkerAuthType,
+  WorkerConfig,
+  buildWorker,
+  loadWorkerExtensions,
+  runWorker,
+  type ExtensionLoader,
+  type RunWorkerInit,
+  type WorkerAuthConfig,
+  type WorkerExecutionConfig,
+  type WorkerExtensions,
+  type WorkerExtensionsConfig,
+  type WorkerHealthCheckConfig,
+  type WorkerIdentityConfig,
+  type WorkerOutboxConfig,
+  type WorkerPermissionConfig,
+  type WorkerSkillsConfig,
+  type WorkerSubtaskConfig,
+  type WorkerToolsConfig,
+} from "./worker/config.js";
+export { main as runWorkerCli, createJsonLogger, resolveConfigPath } from "./worker/cli.js";
+export {
+  DigitalWorker,
+  WorkerRuntime,
+  WorkerState,
+  defaultDeviceName,
+  isAgentSessionTask,
+  type DigitalWorkerInit,
+  type WorkerHook,
+  type WorkerSkillsOptions,
+} from "./worker/worker.js";
+export {
+  SUBTASK_TASK_KIND,
+  SUBTASK_TOOL_NAME,
+  SubtaskCapabilitySnapshot,
+  SubtaskOrchestrator,
+  SubtaskTask,
+  type SubtaskCanceller,
+  type SubtaskDispatcher,
+  type SubtaskMcpResolver,
+  type SubtaskOrchestratorInit,
+} from "./worker/subtasks.js";
