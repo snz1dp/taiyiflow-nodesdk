@@ -160,6 +160,54 @@ describe("ShellAnalysis candidates", () => {
     expect(result.candidates[0]?.source).toBe("structured");
     expect(guard("sudo ls", result)).toBeDefined();
   });
+
+  it("(test_command_guard: test_leading_inline_assignments_are_recorded_not_run) inline assignments", () => {
+    const result = resultOf("FOO=bar LC_ALL=C sort names.txt");
+    expect(result.candidates.map((candidate) => candidate.executableBase)).toEqual(["sort"]);
+    expect(result.envAssignments).toEqual({ FOO: "bar", LC_ALL: "C" });
+    expect(
+      resultOf("export GIT_CONFIG_KEY_0=core.pager; env -u X A=1 B= ls").envAssignments,
+    ).toEqual({ GIT_CONFIG_KEY_0: "core.pager", A: "1", B: "" });
+    expect(resultOf("FOO=bar").candidates).toEqual([]);
+  });
+
+  it.each([
+    ["xargs -n 1 sudo reboot", ["xargs", "sudo"]],
+    ["timeout --signal=KILL 5 rm -rf /", ["timeout", "rm"]],
+    ["nice -5 ls", ["nice", "ls"]],
+    ["strace -o /tmp/out doas ls", ["strace", "doas", "ls"]],
+    ["busybox --list", ["busybox"]],
+    ["busybox -c 'ls; pwd'", ["busybox", "ls", "pwd"]],
+    ["toybox xargs ls", ["toybox", "xargs", "ls"]],
+    ["watch 'git status'", ["watch", "git"]],
+    ["command nohup xargs timeout 5 nice -n 1 env rm -rf /", undefined],
+  ])(
+    "(test_command_guard: test_value_and_applet_wrappers_are_unwrapped) unwraps %s",
+    (command, bases) => {
+      const result = resultOf(command);
+      const actual = result.candidates.map((candidate) => candidate.executableBase);
+      if (bases === undefined) expect(actual.at(-1)).toBe("rm");
+      else expect(actual).toEqual(bases);
+      expect(result.opaque, command).toBe(false);
+    },
+  );
+
+  it("(test_command_guard: test_wrapper_expansion_does_not_consume_the_nesting_budget) level vs depth", () => {
+    const chain = resultOf(`${"env ".repeat(20)}rm -rf /`);
+    expect(chain.opaque).toBe(false);
+    expect(chain.candidates.at(-1)?.executableBase).toBe("rm");
+    expect(chain.candidates.at(-1)?.depth).toBe(20);
+    // Script re-tokenizing still spends the depth budget.
+    expect(resultOf(`bash -c '${"env ".repeat(20)}ls'`).candidates.at(-1)?.depth).toBe(21);
+  });
+
+  it("(test_command_guard: test_raised_budget_options_reanalyse_exhausted_input) raised budget", () => {
+    const compound = `ls${"; ls".repeat(MAX_CANDIDATES + 5)}`;
+    expect(resultOf(compound).reasons).toContain("max-candidates");
+    const raised = analyze({ rawCommand: compound }, { maxCandidates: MAX_CANDIDATES * 2 });
+    expect(raised.reasons).toEqual([]);
+    expect(raised.candidates).toHaveLength(MAX_CANDIDATES + 6);
+  });
 });
 
 // ---------- prefix matching ----------

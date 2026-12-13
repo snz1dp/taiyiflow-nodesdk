@@ -1,4 +1,11 @@
-import { analyze, type AnalysisResult, type Candidate } from "./shell_analysis.js";
+import {
+  OVERFLOW_ANALYSIS_OPTIONS,
+  analyze,
+  budgetExhausted,
+  type AnalyzeInput,
+  type AnalysisResult,
+  type Candidate,
+} from "./shell_analysis.js";
 
 const HIGH_RISK_EXECUTABLES: ReadonlySet<string> = new Set([
   "shutdown",
@@ -309,6 +316,7 @@ const POWER_SHELL_HIGH_RISK: ReadonlySet<string> = new Set([
   "clear-item",
 ]);
 
+/** Makes the process load and run code outside argv; shared by the env parameter and inline `VAR=value` assignments. */
 const LOADER_ENV_KEYS: ReadonlySet<string> = new Set([
   "bash_env",
   "env",
@@ -317,6 +325,13 @@ const LOADER_ENV_KEYS: ReadonlySet<string> = new Set([
   "perl5opt",
   "rubyopt",
   "git_config_parameters",
+  "git_pager",
+  "pager",
+  "git_editor",
+  "git_sequence_editor",
+  "git_external_diff",
+  "editor",
+  "visual",
 ]);
 const LOADER_ENV_PREFIXES: readonly string[] = [
   "git_config_",
@@ -352,7 +367,17 @@ const GIT_INJECTION_KEYS: ReadonlySet<string> = new Set([
 const GIT_INJECTION_SECTIONS: readonly string[] = ["alias.", "credential.", "pager."];
 // Keys shaped <section>.<name>.<executable-subkey>; key is already cut at the first '='.
 const GIT_INJECTION_SUBKEYS =
-  /^(?:filter\..+\.(?:clean|smudge|process)|diff\..+\.(?:textconv|command)|difftool\..+\.cmd|mergetool\..+\.(?:cmd|path)|browser\..+\.(?:cmd|path)|man\..+\.(?:cmd|path)|merge\..+\.driver|tar\..+\.command)$/;
+  /^(?:filter\..+\.(?:clean|smudge|process)|diff\..+\.(?:textconv|command)|difftool\..+\.cmd|mergetool\..+\.(?:cmd|path)|browser\..+\.(?:cmd|path)|man\..+\.(?:cmd|path)|merge\..+\.driver|tar\..+\.command|submodule\..+\.update)$/;
+/** Leading git options that take a separate value, so the sub-command is not mistaken for an option value. */
+const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "-c",
+  "--config-env",
+  "-C",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--exec-path",
+]);
 
 export function guardLoaderEnv(env: unknown): string | undefined {
   if (typeof env !== "object" || env === null || Array.isArray(env)) return undefined;
@@ -372,8 +397,22 @@ export function guardLoaderEnv(env: unknown): string | undefined {
 export function guard(
   command: string | null | undefined,
   analysis?: AnalysisResult | null,
+  input?: AnalyzeInput,
 ): string | undefined {
-  const result = analysis ?? analyze({ rawCommand: command ?? undefined });
+  const inputOrCommand: AnalyzeInput = input ?? { rawCommand: command ?? undefined };
+  let result = analysis ?? analyze(inputOrCommand);
+  // Commands past an exhausted budget never become candidates and the guards would not see them;
+  // re-analyse with a raised budget and deny if it is still exhausted.
+  if (budgetExhausted(result)) {
+    const overflow = analyze(inputOrCommand, OVERFLOW_ANALYSIS_OPTIONS);
+    if (budgetExhausted(overflow)) {
+      return (
+        "命令包含过多子命令或过长，无法完整进行安全检查，当前为自动模式，拒绝执行。" +
+        "请拆分命令或切换到确认模式后再执行。"
+      );
+    }
+    result = overflow;
+  }
   const preview = (command ?? "").trim().toLowerCase();
   for (const candidate of result.candidates) {
     const message = dangerousCommandMessage(candidate);
@@ -389,7 +428,8 @@ export function guard(
     scriptDestructiveMessage(result, preview) ??
     windowsDestructiveMessage(result, preview) ??
     dynamicExecutionMessage(result) ??
-    deepNestedScriptMessage(result)
+    deepNestedScriptMessage(result) ??
+    guardLoaderEnv(result.envAssignments)
   );
 }
 
@@ -714,11 +754,68 @@ function indirectExecutionMessage(analysis: AnalysisResult, depth: number = 0): 
       }
     }
     if (base === "git") {
-      const message = gitConfigInjectionMessage(candidate.args, depth);
+      const message =
+        gitConfigInjectionMessage(candidate.args, depth) ??
+        gitIndirectExecutionMessage(candidate.args) ??
+        gitConfigWriteMessage(candidate.args);
       if (message !== undefined) return message;
     }
   }
   return undefined;
+}
+
+/** difftool --extcmd, the ext:: transport and --exec-path make git run a command outside the argv command position. */
+function gitIndirectExecutionMessage(args: readonly string[]): string | undefined {
+  if (args.some((arg) => /^ext::/i.test(arg))) {
+    return (
+      "检测到 git ext:: 远程传输可执行任意命令，无法静态核实实际执行内容，" +
+      "当前为自动模式，拒绝执行。请切换到确认模式后再执行。"
+    );
+  }
+  // A bare --exec-path only prints the current path.
+  const redirectsExecPath = args.some(
+    (arg, index) =>
+      /^--exec-path(?:=.*)?$/i.test(arg) && (arg.includes("=") || index + 1 < args.length),
+  );
+  if (redirectsExecPath) {
+    return (
+      "检测到 git --exec-path 指定外部子命令的查找目录，无法静态核实实际执行内容，" +
+      "当前为自动模式，拒绝执行。请切换到确认模式后再执行。"
+    );
+  }
+  const difftoolIndex = args.findIndex((arg) => arg.toLowerCase() === "difftool");
+  if (
+    difftoolIndex !== -1 &&
+    args.slice(difftoolIndex + 1).some((arg) => /^(?:-x|--extcmd)(?:=|$)/i.test(arg))
+  ) {
+    return (
+      "检测到 git difftool 外部命令执行（--extcmd），无法静态核实实际执行内容，" +
+      "当前为自动模式，拒绝执行。请切换到确认模式后再执行。"
+    );
+  }
+  return undefined;
+}
+
+/** `git config <executable key> <value>` persists the payload: every later git call runs it, outside argv. */
+function gitConfigWriteMessage(args: readonly string[]): string | undefined {
+  let index = 0;
+  while (index < args.length && (args[index] ?? "").startsWith("-")) {
+    index += GIT_VALUE_OPTIONS.has(args[index] ?? "") ? 2 : 1;
+  }
+  if ((args[index] ?? "").toLowerCase() !== "config") return undefined;
+  const operands: string[] = [];
+  for (let position = index + 1; position < args.length; position += 1) {
+    const arg = args[position] ?? "";
+    if (arg === "--default") position += 1;
+    else if (!arg.startsWith("-")) operands.push(arg);
+  }
+  if (operands.length < 2) return undefined;
+  const key = (operands[operands.length - 2] ?? "").trim().toLowerCase();
+  if (!isGitInjectionKey(key)) return undefined;
+  return (
+    `检测到 git config 写入可执行配置键（${key}），写入后后续 git 调用即执行、无法静态核实，` +
+    "当前为自动模式，拒绝执行。请切换到确认模式后再执行。"
+  );
 }
 
 function gitConfigInjectionMessage(args: readonly string[], depth: number): string | undefined {

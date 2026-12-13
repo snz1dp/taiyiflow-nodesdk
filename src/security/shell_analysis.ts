@@ -12,12 +12,16 @@ export interface Candidate {
   readonly normalizedPrefix: string;
   readonly source: string;
   readonly depth: number;
+  /** `VAR=value` tokens that preceded the executable in its segment (they are not part of the command). */
+  readonly assignments: readonly string[];
 }
 
 export interface AnalysisResult {
   readonly candidates: readonly Candidate[];
   readonly opaque: boolean;
   readonly reasons: readonly string[];
+  /** `VAR=value` prefixes skipped in command position, plus `env` / `export` assignments (key → raw value). */
+  readonly envAssignments: Readonly<Record<string, string>>;
 }
 
 export interface AnalyzeInput {
@@ -26,9 +30,19 @@ export interface AnalyzeInput {
   readonly structuredArgs?: readonly string[];
 }
 
+export interface AnalyzeOptions {
+  readonly maxCandidates?: number;
+  readonly maxInputLength?: number;
+}
+
 export const MAX_DEPTH = 4;
 export const MAX_CANDIDATES = 64;
 export const MAX_INPUT_LENGTH = 64 * 1024;
+/** Raised budget for the guard's re-analysis: candidates and length cost linearly; the depth budget stays. */
+export const OVERFLOW_ANALYSIS_OPTIONS: AnalyzeOptions = Object.freeze({
+  maxCandidates: 16384,
+  maxInputLength: 1024 * 1024,
+});
 
 const UNIX_SHELLS: ReadonlySet<string> = new Set(["bash", "sh", "zsh"]);
 const POWER_SHELLS: ReadonlySet<string> = new Set(["powershell", "pwsh"]);
@@ -40,26 +54,99 @@ const COMMAND_WRAPPERS: ReadonlySet<string> = new Set([
   "builtin",
 ]);
 const SHELL_FLAG = /^-[a-zA-Z]+/;
-const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=.*/;
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function isEnvAssignment(token: string): boolean {
+  return ENV_ASSIGNMENT.test(token);
+}
+
+interface ValueWrapperSpec {
+  /** Short options that take the following token as their value. */
+  readonly short: string;
+  /** Long options that take the following token as their value (the `--opt=value` form needs no skip). */
+  readonly long: readonly string[];
+  /** Positional tokens to skip before the wrapped command. */
+  readonly positional?: number;
+  /** The remaining arguments are joined with spaces and run through `sh -c`. */
+  readonly shell?: boolean;
+}
+
+/**
+ * Wrappers that run the command after their own value-taking options, so the option table decides
+ * where the wrapped command starts: mistaking an option's value for the command hides the real one.
+ */
+const COMMAND_VALUE_WRAPPERS: ReadonlyMap<string, ValueWrapperSpec> = new Map([
+  [
+    "xargs",
+    {
+      short: "ILnPsdEaeJRS",
+      long: [
+        "arg-file",
+        "delimiter",
+        "eof",
+        "ignore-case",
+        "max-lines",
+        "max-args",
+        "max-procs",
+        "size",
+      ],
+    },
+  ],
+  ["timeout", { short: "sk", long: ["signal", "kill-after"], positional: 1 }],
+  ["nice", { short: "n", long: ["adjustment"] }],
+  ["doas", { short: "uC", long: ["user", "config"] }],
+  [
+    "strace",
+    {
+      short: "abeopsSuI",
+      long: [
+        "output",
+        "expr",
+        "attach",
+        "string-limit",
+        "user",
+        "columns",
+        "interruptible",
+        "sort-summary",
+      ],
+    },
+  ],
+  ["watch", { short: "n", long: ["interval"], shell: true }],
+]);
+
+/** Multi-call binaries: the first non-option argument is the applet to run; `scriptFlag` hands the rest to `sh -c`. */
+const APPLET_WRAPPERS: ReadonlyMap<string, string | null> = new Map([
+  ["busybox", "-c"],
+  ["toybox", null],
+]);
 
 class State {
   opaque = false;
   readonly reasons: string[] = [];
   readonly candidates: Candidate[] = [];
+  readonly envAssignments: Record<string, string> = {};
+
+  constructor(readonly maxCandidates: number = MAX_CANDIDATES) {}
 
   markOpaque(reason: string): void {
     this.opaque = true;
     if (!this.reasons.includes(reason)) this.reasons.push(reason);
   }
 
+  recordEnvAssignment(token: string): void {
+    const separator = token.indexOf("=");
+    this.envAssignments[token.slice(0, separator)] = token.slice(separator + 1);
+  }
+
   addCandidate(
     executable: string,
     args: readonly string[],
     source: string,
-    depth: number,
+    level: number,
+    assignments: readonly string[] = [],
   ): boolean {
     if (!executable) return false;
-    if (this.candidates.length >= MAX_CANDIDATES) {
+    if (this.candidates.length >= this.maxCandidates) {
       this.markOpaque("max-candidates");
       return false;
     }
@@ -72,13 +159,19 @@ class State {
       args: normalized,
       normalizedPrefix: prefix,
       source,
-      depth,
+      depth: level,
+      assignments,
     });
     return true;
   }
 
   toResult(): AnalysisResult {
-    return { candidates: [...this.candidates], opaque: this.opaque, reasons: [...this.reasons] };
+    return {
+      candidates: [...this.candidates],
+      opaque: this.opaque,
+      reasons: [...this.reasons],
+      envAssignments: { ...this.envAssignments },
+    };
   }
 }
 
@@ -88,22 +181,30 @@ export function executableBase(executable: string | undefined): string {
   return base.endsWith(".exe") ? base.slice(0, -4) : base;
 }
 
-export function analyze(init: AnalyzeInput): AnalysisResult {
-  const state = new State();
+/** True when commands were left out of the candidates because a count or length budget ran out. */
+export function budgetExhausted(result: AnalysisResult): boolean {
+  return result.reasons.includes("max-candidates") || result.reasons.includes("max-input-length");
+}
+
+export function analyze(init: AnalyzeInput, options: AnalyzeOptions = {}): AnalysisResult {
+  const state = new State(options.maxCandidates ?? MAX_CANDIDATES);
+  const maxInputLength = options.maxInputLength ?? MAX_INPUT_LENGTH;
   const raw = init.rawCommand ?? "";
   const command = (init.structuredCommand ?? "").trim();
   const args = init.structuredArgs !== undefined ? [...init.structuredArgs] : [];
   const argsLength = args.reduce((total, arg) => total + arg.length, 0);
   const inputLength = raw ? raw.length : command.length + argsLength;
 
-  if (inputLength > MAX_INPUT_LENGTH) {
+  if (inputLength > maxInputLength) {
     state.markOpaque("max-input-length");
     if (command && !raw) state.addCandidate(command, args, "structured", 0);
     return state.toResult();
   }
 
-  if (raw.trim()) visitRaw(state, raw, 0);
-  else if (command) visit(state, command, args, "structured", 0);
+  if (raw.trim()) visitRaw(state, raw, 0, 0);
+  else if (command) {
+    visit(state, { executable: command, args, source: "structured", level: 0, assignments: [] }, 0);
+  }
   return state.toResult();
 }
 
@@ -115,8 +216,22 @@ export function matchesCommandPrefix(
   const state = new State();
   const segments = tokenize(state, (prefix ?? "").trim());
   if (state.opaque || segments.length !== 1) return false;
-  const [executable, ...rest] = segments[0] ?? [];
+  // A rule prefix may carry the same leading `VAR=value` tokens as the command it names.
+  const tokens = segments[0] ?? [];
+  let start = 0;
+  while (start < tokens.length && isEnvAssignment(tokens[start] ?? "")) start += 1;
+  const executable = tokens[start];
   if (executable === undefined) return false;
+  const rest = tokens.slice(start + 1);
+  // Assignments written into the rule prefix must be the ones that preceded the candidate's command.
+  const prefixAssignments = tokens.slice(0, start);
+  if (
+    !prefixAssignments.every(
+      (token, index) => (candidate.assignments[index] ?? "").toLowerCase() === token.toLowerCase(),
+    )
+  ) {
+    return false;
+  }
   const expected = executable.toLowerCase();
   const actual = candidate.executable.toLowerCase();
   const executableMatches =
@@ -129,46 +244,94 @@ export function matchesCommandPrefix(
   );
 }
 
-function visit(
-  state: State,
-  executable: string,
-  args: readonly string[],
-  source: string,
-  depth: number,
-): void {
-  if (!state.addCandidate(executable, args, source, depth)) return;
-  const base = executableBase(executable);
-  const script = shellScriptArgument(state, base, args);
-  if (script !== undefined) {
-    if (depth >= MAX_DEPTH) {
-      state.markOpaque("max-depth");
+interface Visited {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly source: string;
+  /** Wrapper expansions so far; recorded on the candidate, never budgeted (each layer consumes a token). */
+  readonly level: number;
+  /** Leading `VAR=value` tokens of the segment this command was found in. */
+  readonly assignments: readonly string[];
+}
+
+// depth is the budget for re-tokenizing a script; unwrapping argv-level wrappers never consumes it,
+// otherwise a chain of harmless wrappers could push the wrapped command out of the analysis.
+function visit(state: State, initial: Visited, depth: number): void {
+  let current = initial;
+  for (;;) {
+    if (
+      !state.addCandidate(
+        current.executable,
+        current.args,
+        current.source,
+        current.level,
+        current.assignments,
+      )
+    ) {
       return;
     }
-    visitRaw(state, script, depth + 1);
-    return;
-  }
-  let unwrapped: Unwrapped | undefined;
-  if (base === "env") unwrapped = unwrapEnv(state, args);
-  else if (COMMAND_WRAPPERS.has(base)) unwrapped = unwrapCommandWrapper(base, args);
-  if (unwrapped !== undefined) {
-    if (depth >= MAX_DEPTH) {
-      state.markOpaque("max-depth");
+    const { args } = current;
+    const base = executableBase(current.executable);
+    const script = shellScriptArgument(state, base, args);
+    if (script !== undefined) {
+      descend(state, script, depth, current.level);
       return;
     }
-    visit(state, unwrapped.executable, args.slice(unwrapped.argsStart), "unwrapped", depth + 1);
+    if (base === "export") {
+      for (const arg of args) {
+        if (isEnvAssignment(arg)) state.recordEnvAssignment(arg);
+      }
+    }
+    const unwrapped = unwrapWrapper(state, base, args);
+    if (unwrapped === undefined) return;
+    if (unwrapped.script !== undefined) {
+      descend(state, unwrapped.script, depth, current.level);
+      return;
+    }
+    current = {
+      executable: unwrapped.executable ?? "",
+      args: args.slice(unwrapped.argsStart ?? 0),
+      source: "unwrapped",
+      level: current.level + 1,
+      assignments: current.assignments,
+    };
   }
 }
 
-function visitRaw(state: State, raw: string, depth: number): void {
+function descend(state: State, script: string, depth: number, level: number): void {
+  if (depth >= MAX_DEPTH) {
+    state.markOpaque("max-depth");
+    return;
+  }
+  visitRaw(state, script, depth + 1, level + 1);
+}
+
+function visitRaw(state: State, raw: string, depth: number, level: number): void {
   const segments = tokenize(state, raw);
   for (const segment of segments) {
-    if (state.candidates.length >= MAX_CANDIDATES) {
+    if (state.candidates.length >= state.maxCandidates) {
       state.markOpaque("max-candidates");
       break;
     }
-    const source = depth > 0 ? "unwrapped" : segments.length > 1 ? "compound" : "raw";
-    const [executable, ...rest] = segment;
-    if (executable !== undefined) visit(state, executable, rest, source, depth);
+    // A leading `VAR=value` token only sets an environment variable; the command starts after it.
+    let start = 0;
+    while (start < segment.length && isEnvAssignment(segment[start] ?? "")) {
+      state.recordEnvAssignment(segment[start] ?? "");
+      start += 1;
+    }
+    if (start >= segment.length) continue;
+    const source = level > 0 ? "unwrapped" : segments.length > 1 ? "compound" : "raw";
+    visit(
+      state,
+      {
+        executable: segment[start] ?? "",
+        args: segment.slice(start + 1),
+        source,
+        level,
+        assignments: segment.slice(0, start),
+      },
+      depth,
+    );
   }
 }
 
@@ -202,8 +365,19 @@ function shellScriptArgument(
 }
 
 interface Unwrapped {
-  readonly executable: string;
-  readonly argsStart: number;
+  /** Wrapped command in argv form: the executable and the index its arguments start at. */
+  readonly executable?: string;
+  readonly argsStart?: number;
+  /** Wrapped command in script form: the remaining arguments joined and run through `sh -c`. */
+  readonly script?: string;
+}
+
+function unwrapWrapper(state: State, base: string, args: readonly string[]): Unwrapped | undefined {
+  if (base === "env") return unwrapEnv(state, args);
+  if (COMMAND_WRAPPERS.has(base)) return unwrapCommandWrapper(base, args);
+  if (COMMAND_VALUE_WRAPPERS.has(base)) return unwrapValueWrapper(base, args);
+  if (APPLET_WRAPPERS.has(base)) return unwrapAppletWrapper(base, args);
+  return undefined;
 }
 
 function unwrapEnv(state: State, args: readonly string[]): Unwrapped | undefined {
@@ -214,7 +388,8 @@ function unwrapEnv(state: State, args: readonly string[]): Unwrapped | undefined
       index += 1;
       break;
     }
-    if (fullMatch(ENV_ASSIGNMENT, arg)) {
+    if (isEnvAssignment(arg)) {
+      state.recordEnvAssignment(arg);
       index += 1;
       continue;
     }
@@ -261,6 +436,42 @@ function unwrapCommandWrapper(base: string, args: readonly string[]): Unwrapped 
   const executable = index < args.length ? args[index] : undefined;
   if (executable === undefined) return undefined;
   return { executable, argsStart: index + 1 };
+}
+
+function unwrapValueWrapper(base: string, args: readonly string[]): Unwrapped | undefined {
+  const spec = COMMAND_VALUE_WRAPPERS.get(base);
+  if (spec === undefined) return undefined;
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index] ?? "";
+    if (arg === "--") {
+      index += 1;
+      break;
+    }
+    if (arg.startsWith("--")) {
+      index += arg.includes("=") || !spec.long.includes(arg.slice(2)) ? 1 : 2;
+      continue;
+    }
+    if (arg.length > 1 && arg.startsWith("-")) {
+      index += arg.length === 2 && spec.short.includes(arg.charAt(1)) ? 2 : 1;
+      continue;
+    }
+    break;
+  }
+  index += spec.positional ?? 0;
+  if (index >= args.length) return undefined;
+  const rest = args.slice(index);
+  return spec.shell
+    ? { script: rest.join(" ") }
+    : { executable: rest[0] ?? "", argsStart: index + 1 };
+}
+
+function unwrapAppletWrapper(base: string, args: readonly string[]): Unwrapped | undefined {
+  const scriptFlag = APPLET_WRAPPERS.get(base);
+  const first = args[0] ?? "";
+  if (scriptFlag != null && first === scriptFlag) return { script: args.slice(1).join(" ") };
+  if (first === "" || first.startsWith("-")) return undefined;
+  return { executable: first, argsStart: 1 };
 }
 
 function parseHeredocOperator(raw: string, start: number, state: State): Heredoc | undefined {

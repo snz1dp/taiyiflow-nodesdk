@@ -546,4 +546,65 @@ describe("PermissionGate through the dispatcher", () => {
       PermissionDecision.ALLOW,
     );
   });
+
+  it("(test_permission_gate: test_auto_denies_wrapped_and_inline_assignment_payloads_end_to_end) wrapped and inline payloads", () => {
+    const underTest = gate(PermissionPolicy.AUTO, []);
+    for (const command of [
+      "FOO=bar rm -rf /",
+      "find . | xargs rm -rf ~",
+      "timeout 5 rm -rf /",
+      "busybox find . -exec rm {} +",
+      "git difftool --extcmd='rm -rf /' HEAD~1",
+      "git --exec-path=/tmp/evil status",
+      "git config alias.x '!rm -rf /'",
+      "GIT_CONFIG_COUNT=1 git x",
+      "EDITOR=vim git commit -m msg",
+    ]) {
+      const result = underTest.decide(call("shell", command));
+      expect(result.decision, command).toBe(PermissionDecision.DENY);
+      expect(result.reason, command).toBeTruthy();
+    }
+    for (const command of [
+      "git ls-files --deleted | xargs rm",
+      "FOO=bar ls",
+      "LANG=C.UTF-8 NODE_ENV=production node server.js",
+      "git config --get core.pager",
+      "busybox --list",
+    ]) {
+      expect(decisionOf(underTest, call("shell", command)), command).toBe(PermissionDecision.ALLOW);
+    }
+  });
+
+  it("(test_permission_gate: test_auto_checks_commands_beyond_the_analysis_budget_end_to_end) beyond the budget", () => {
+    const padding = Array.from({ length: 70 }, (_, index) => `echo ${index}`).join("; ");
+    const underTest = gate(PermissionPolicy.AUTO, []);
+    const denied = underTest.decide(call("shell", `${padding}; rm -rf /`));
+    expect(denied.decision).toBe(PermissionDecision.DENY);
+    expect(denied.reason).toContain("rm");
+    // The padding itself is harmless: AUTO still allows it, CONFIRM still asks because it is opaque.
+    expect(decisionOf(underTest, call("shell", `${padding}; ls`))).toBe(PermissionDecision.ALLOW);
+    expect(decisionOf(gate(PermissionPolicy.CONFIRM, []), call("shell", `${padding}; ls`))).toBe(
+      PermissionDecision.ASK,
+    );
+  });
+
+  it("(test_permission_gate: test_inline_assignment_prefix_rules_match_the_command_after_the_assignment) prefix rules", () => {
+    const denied = gate(PermissionPolicy.CONFIRM, [rule("deny", undefined, "git push")]);
+    expect(decisionOf(denied, call("shell", "GIT_DIR=/tmp/x git push origin main"))).toBe(
+      PermissionDecision.DENY,
+    );
+    // A rule that was written with the assignment in it keeps matching the same commands.
+    const prefixed = gate(PermissionPolicy.CONFIRM, [rule("deny", undefined, "FOO=bar rm")]);
+    expect(decisionOf(prefixed, call("shell", "FOO=bar rm -rf build"))).toBe(
+      PermissionDecision.DENY,
+    );
+    expect(decisionOf(prefixed, call("shell", "rm -rf build"))).toBe(PermissionDecision.ASK);
+  });
+
+  it("(test_permission_gate: test_wrapper_prefix_rules_match_the_wrapped_command) wrapper prefix rules", () => {
+    const underTest = gate(PermissionPolicy.CONFIRM, [rule("deny", undefined, "sudo")]);
+    expect(decisionOf(underTest, call("shell", "xargs -n 1 sudo reboot"))).toBe(
+      PermissionDecision.DENY,
+    );
+  });
 });

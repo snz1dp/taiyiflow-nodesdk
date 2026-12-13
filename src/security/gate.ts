@@ -21,6 +21,7 @@ import {
   analyze,
   executableBase,
   matchesCommandPrefix,
+  type AnalyzeInput,
   type AnalysisResult,
 } from "./shell_analysis.js";
 
@@ -48,7 +49,8 @@ export class PermissionGate implements PermissionHook {
     const lowerName = name.toLowerCase();
     const mutating = isMutatingTool(name);
     const command = extractCommand(toolCall.arguments);
-    const analysis = analyzeCommandArguments(toolCall.arguments);
+    const analysisInput = analysisInputOf(toolCall.arguments);
+    const analysis = analysisInput === undefined ? undefined : analyze(analysisInput);
     const matched = this.matchRules(lowerName, analysis);
 
     if (name.startsWith(BROWSER_PREFIX) || name.startsWith(COMPUTER_PREFIX)) {
@@ -80,7 +82,9 @@ export class PermissionGate implements PermissionHook {
 
     if (analysis?.opaque) {
       if (effective === "auto") {
-        const message = guard(command, analysis) ?? guardLoaderEnv(explicitEnv(toolCall.arguments));
+        const message =
+          guard(command, analysis, analysisInput) ??
+          guardLoaderEnv(explicitEnv(toolCall.arguments));
         return message
           ? { decision: PermissionDecision.DENY, reason: message }
           : { decision: PermissionDecision.ALLOW };
@@ -105,7 +109,7 @@ export class PermissionGate implements PermissionHook {
 
     if (effective === "auto") {
       const message =
-        (analysis ? guard(command, analysis) : undefined) ??
+        (analysis ? guard(command, analysis, analysisInput) : undefined) ??
         guardLoaderEnv(explicitEnv(toolCall.arguments));
       return message
         ? { decision: PermissionDecision.DENY, reason: message }
@@ -222,8 +226,8 @@ export function extractCommand(arguments_: unknown): string {
   return "";
 }
 
-/** Prefers the structured `command + args` form so argv literals are never re-tokenized as shell text. */
-export function analyzeCommandArguments(arguments_: unknown): AnalysisResult | undefined {
+/** The analyzer input for a tool call: prefers the structured `command + args` form so argv literals are never re-tokenized as shell text. */
+export function analysisInputOf(arguments_: unknown): AnalyzeInput | undefined {
   if (typeof arguments_ === "object" && arguments_ !== null) {
     const source = arguments_ as Record<string, unknown>;
     const command = source["command"];
@@ -235,11 +239,16 @@ export function analyzeCommandArguments(arguments_: unknown): AnalysisResult | u
       rawArgs.length > 0 &&
       rawArgs.every((item) => typeof item === "string")
     ) {
-      return analyze({ structuredCommand: command, structuredArgs: rawArgs as readonly string[] });
+      return { structuredCommand: command, structuredArgs: rawArgs as readonly string[] };
     }
   }
   const command = extractCommand(arguments_);
-  return command.trim() ? analyze({ rawCommand: command }) : undefined;
+  return command.trim() ? { rawCommand: command } : undefined;
+}
+
+export function analyzeCommandArguments(arguments_: unknown): AnalysisResult | undefined {
+  const input = analysisInputOf(arguments_);
+  return input === undefined ? undefined : analyze(input);
 }
 
 function explicitEnv(arguments_: unknown): unknown {
