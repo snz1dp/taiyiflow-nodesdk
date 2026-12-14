@@ -501,16 +501,22 @@ export class QuotaCreditClient {
   }
 }
 
-/** Liveness/readiness probes (unauthenticated) and server version (authenticated). */
+/**
+ * Liveness/readiness probes and server version.
+ *
+ * All endpoints require authentication: the gateway intercepts anonymous access
+ * to `/health` and `/api/health_check` with a 302/401 redirect
+ * (confirmed by integration testing 2026-12-14).
+ */
 export class PlatformProbeClient {
   constructor(private readonly rest: RestClient) {}
 
   async health(): Promise<JsonObject> {
-    return object(await this.rest.getAnonymous("/health"), "Health probe");
+    return object(await this.rest.get("/health"), "Health probe");
   }
 
   async healthCheck(): Promise<JsonObject> {
-    return object(await this.rest.getAnonymous("/api/health_check"), "Health check");
+    return object(await this.rest.get("/api/health_check"), "Health check");
   }
 
   async version(options: RequestOptions = {}): Promise<JsonObject> {

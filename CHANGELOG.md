@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 2026-12-14：`PlatformProbeClient.health()`/`healthCheck()` 改为鉴权调用（**行为变更**）。真实平台联调证实网关对 `/health` 与 `/api/health_check` 的匿名访问返回 302/401，匿名探针在实际部署中不可用；三个探针端点现统一携带 `Authorization: Bearer` 与凭证头，401 时按既有链路触发一次换牌重试。`getAnonymous` 保留为通用匿名能力，不再被探针使用。Python 与 Java SDK 同日做相同修改。
+
 ### 文档
 
 - 2026-12-12：制定实施计划（基线、协议清单、Phase 0–10 与决策点 D1–D9），落地 AGENTS.md、README.md、LICENSE、CONTRIBUTING.md、SECURITY.md 等基础文件。

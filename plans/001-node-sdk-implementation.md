@@ -879,6 +879,8 @@ Phase 6 相对 Java SDK 没有引入新的偏差。
 - #12：未配置授权已过期与已到终态的平台凭证。
 - #13：专用机器人名下没有未回执的历史通知，无法构造补投场景。
 
+2026-12-14 增补：Python 仓联调（FINDINGS V.2）证实网关对 `/health` 与 `/api/health_check` 的匿名访问返回 302/401，三端 `PlatformProbeClient` 探针已统一改为鉴权调用（行为变更，见各仓 CHANGELOG）；Node 仓 `tests/transport/ecosystem.test.ts` 断言同步翻转，全仓 1684 tests 通过。
+
 联调中发现的问题：
 
 - SDK 缺陷，已修复：平台把缺省的可选文本序列化为 `null`，入站模型原先只接受字符串或缺省。`AgentLoopControlResult.checkpoint_id`、`ResumableCheckpoint` 的可选文本（`src/models/run.ts`）和 `ToolSuspendAck` 的 `deadline`、`todo_url`（`src/models/tool.ts`）现在接受 `null` 并映射为 `undefined`，公开类型不变。后一处曾使平台已受理的挂起回报被判定为失败，并产生一条多余的流错误事件。契约断言已补充，共用 fixtures 未改动。

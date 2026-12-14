@@ -156,7 +156,7 @@ describe("QuotaCreditClient", () => {
 });
 
 describe("PlatformProbeClient", () => {
-  it("keeps the liveness probes anonymous and the version authenticated", async () => {
+  it("sends auth on all probe endpoints (gateway requires login)", async () => {
     const server = await api({
       "GET /health": replyJson({ status: "ok" }),
       "GET /api/health_check": replyJson({ status: "ok" }),
@@ -167,8 +167,8 @@ describe("PlatformProbeClient", () => {
     await probes.healthCheck();
     await probes.version();
     expect(server.calls.map((call) => call.headers["authorization"])).toEqual([
-      undefined,
-      undefined,
+      "Bearer secret",
+      "Bearer secret",
       "Bearer secret",
     ]);
   });

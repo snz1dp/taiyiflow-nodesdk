@@ -2638,7 +2638,7 @@ Notification REST fallback for the unread pull after a restart.
 
 类。`class PlatformProbeClient`
 
-Liveness/readiness probes (unauthenticated) and server version (authenticated).
+Liveness/readiness probes and server version. All endpoints require authentication: the gateway intercepts anonymous access to `/health` and `/api/health_check` with a 302/401 redirect.
 
 - `constructor(rest: RestClient)`
 - `health(): Promise<JsonObject>`
