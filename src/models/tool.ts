@@ -4,7 +4,12 @@ import { EventType } from "./constants.js";
 import { StreamEvent } from "./stream-event.js";
 import { isRecord, looseWireModel, strictWireModel } from "./wire.js";
 
-const text = z.string().optional();
+// The platform serializes an absent optional text as null; keep the public shape `string | undefined`.
+const text = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((value) => value ?? undefined);
 
 function readText(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -66,7 +71,7 @@ export function toolCallArguments(toolCall: ToolCall): Readonly<Record<string, u
 
 const toolSuspendPayloadModel = strictWireModel("ToolSuspendPayload", {
   result: z.unknown().optional(),
-  response: text,
+  response: z.string().optional(),
   deadline: z
     .string()
     .refine((value) => Number.isFinite(Date.parse(value)), {

@@ -4,7 +4,12 @@ import { copyRequestOptions, type ChatRequest } from "./chat-request.js";
 import { StreamEvent } from "./stream-event.js";
 import { isRecord, looseWireModel } from "./wire.js";
 
-const text = z.string().optional();
+// The platform serializes an absent optional text as null; keep the public shape `string | undefined`.
+const text = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((value) => value ?? undefined);
 const idList = z.array(z.string()).default([]);
 
 const agentLoopControlResultModel = looseWireModel("AgentLoopControlResult", {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AgentLoopControlResult,
   ChatRequest,
   CloseCode,
   ConfigurationError,
@@ -270,6 +271,20 @@ describe("ToolResult", () => {
       "https://platform.example.com/todo/corr-0001",
     );
   });
+
+  it("reads the null deadline and todo url of a real suspension acknowledgement", () => {
+    const ack = ToolSuspendAck.fromWire({
+      correlation_id: "corr-0002",
+      deadline: null,
+      notify: true,
+      todo_url: null,
+    });
+
+    expect(ack.correlationId).toBe("corr-0002");
+    expect(ack.deadline).toBeUndefined();
+    expect(ack.todoUrl).toBeUndefined();
+    expect(ack.notify).toBe(true);
+  });
 });
 
 describe("close codes", () => {
@@ -307,5 +322,41 @@ describe("ResumableCheckpoint", () => {
         ResumableCheckpoint.fromWire({ ...base, uncertain_call_ids: ["c-2"] }),
       ),
     ).toBe(true);
+  });
+
+  it("reads a null optional text as undefined, as the platform serializes an absent value", () => {
+    const checkpoint = ResumableCheckpoint.fromWire({
+      ...base,
+      origin_client_id: null,
+      last_submission_id: null,
+      expires_at: null,
+    });
+
+    expect(checkpoint.originClientId).toBeUndefined();
+    expect(checkpoint.lastSubmissionId).toBeUndefined();
+    expect(checkpoint.expiresAt).toBeUndefined();
+  });
+});
+
+describe("AgentLoopControlResult", () => {
+  const base = { session_id: "s", run_id: "r", status: "cancelled", request_id: "req" };
+
+  it("accepts the null checkpoint of a run that was cancelled before any checkpoint", () => {
+    const result = AgentLoopControlResult.fromWire({ ...base, checkpoint_id: null });
+
+    expect(result.checkpointId).toBeUndefined();
+    expect(result.subtaskCancelRequested).toBe(0);
+  });
+
+  it("keeps a present checkpoint id", () => {
+    expect(AgentLoopControlResult.fromWire({ ...base, checkpoint_id: "cp-1" }).checkpointId).toBe(
+      "cp-1",
+    );
+  });
+
+  it("still rejects a non-string checkpoint id", () => {
+    expect(() => AgentLoopControlResult.fromWire({ ...base, checkpoint_id: 7 })).toThrow(
+      ProtocolError,
+    );
   });
 });
