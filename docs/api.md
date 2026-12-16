@@ -10,11 +10,12 @@
 
 兼容性承诺只覆盖三个入口：
 
-| 入口                    | 内容                                                              | 说明                                          |
-| ----------------------- | ----------------------------------------------------------------- | --------------------------------------------- |
-| `taiyiflow-sdk`         | 智能体、会话、传输、工具、插件、技能、MCP、协同与数字员工         | 包根，核心包不依赖任何可选能力                |
-| `taiyiflow-sdk/otel`    | OpenTelemetry 适配器 `createOtelTelemetry`                        | 需要自行安装可选同伴依赖 `@opentelemetry/api` |
-| `taiyiflow-sdk/browser` | 浏览器能力的类型与运行时 `BrowserRuntime`、`registerBrowserTools` | 需要自行安装可选同伴依赖 `playwright-core`    |
+| 入口                    | 内容                                                              | 说明                                                                      |
+| ----------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `taiyiflow-sdk`         | 智能体、会话、传输、工具、插件、技能、MCP、协同与数字员工         | 包根，核心包不依赖任何可选能力                                            |
+| `taiyiflow-sdk/otel`    | OpenTelemetry 适配器 `createOtelTelemetry`                        | 需要自行安装可选同伴依赖 `@opentelemetry/api`                             |
+| `taiyiflow-sdk/browser` | 浏览器能力的类型与运行时 `BrowserRuntime`、`registerBrowserTools` | 需要自行安装可选同伴依赖 `playwright-core`                                |
+| `taiyiflow-sdk/worker`  | 内置身份校验器 `ConfiguredIdentityValidator`                      | 无额外依赖；供 `worker.yml` 的 `extensions.identity-validator` 按包名引用 |
 
 其他路径（例如 `taiyiflow-sdk/dist/agent.js`）属于内部实现，即使当前可以导入，也不承诺跨版本稳定。
 
@@ -118,6 +119,10 @@
 ## 子路径 `taiyiflow-sdk/browser`
 
 [`BrowserSettings`](api-reference.md#src-browser-settings-ts)、[`BrowserRuntime`](api-reference.md#src-browser-runtime-ts)、[`registerBrowserTools`](api-reference.md#src-browser-runtime-ts)、[`BrowserNetworkPolicy`](api-reference.md#src-browser-network-ts) 与 [`isLoginGate`](api-reference.md#src-browser-login-gate-ts)。公开 API 不出现 `playwright-core` 的类型，需要自行安装该依赖，见[浏览器工具](browser.md)。
+
+## 子路径 `taiyiflow-sdk/worker`
+
+[`ConfiguredIdentityValidator`](api-reference.md#子路径-taiyiflow-sdk-worker)：内置的身份校验器，配置了 `identity.worker-id` 时只接受一致的 `workerId`。`worker.yml` 用 `taiyiflow-sdk/worker#ConfiguredIdentityValidator` 引用，见[数字员工](digital-worker.md#握手类型与接入凭证)。数字员工其余的 API 从包根导出。
 
 ## 异常层级
 

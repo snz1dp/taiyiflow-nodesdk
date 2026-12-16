@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CollaborationPlugin } from "../../src/collaboration/client.js";
+import { ConfiguredIdentityValidator } from "../../src/worker/identity.js";
 import { TaskDispatch } from "../../src/collaboration/models.js";
 import {
   ApiError,
@@ -533,6 +534,59 @@ describe("DigitalWorker", () => {
     });
     await expect(created.start()).rejects.toThrow(/human account and cannot self-report/);
     expect(collaboration.isConnected).toBe(false);
+  });
+
+  it("handshakes as assistant when a persistent token is overlaid with a tyac- credential", async () => {
+    // Mirrors Java DigitalWorkerPrincipalIdentityTest: the human-account check yields to the
+    // principal declaration, so the handshake defaults to assistant without being configured.
+    const inits: Record<string, unknown>[] = [];
+    const plugin = vi
+      .spyOn(await import("../../src/collaboration/client.js"), "CollaborationPlugin")
+      .mockImplementation(
+        class {
+          constructor(_baseUrl: string, init: Record<string, unknown>) {
+            inits.push(init);
+            return new FakeCollaboration();
+          }
+        } as never,
+      );
+    const exchange = (data: Record<string, unknown>) =>
+      new Response(JSON.stringify({ code: 0, data }), {
+        status: 200,
+        headers: jsonHeaders.headers,
+      });
+    const fetchImpl = (async (url: string | URL) =>
+      exchange(
+        String(url).includes("/salt")
+          ? { value: "salt", ticket: "ticket" }
+          : { access_token: "access" },
+      )) as unknown as typeof fetch;
+    const created = worker({
+      auth: WorkerAuth.persistentToken("persistent", "device", new MemoryStore(), {
+        fetch: fetchImpl,
+      }).withPrincipalCredential("tyac-abc123"),
+    });
+    await created.start();
+    expect(inits).toHaveLength(1);
+    expect(inits[0]).toMatchObject({ clientType: "assistant" });
+    plugin.mockRestore();
+  });
+});
+
+describe("ConfiguredIdentityValidator", () => {
+  const identity = new WorkerIdentity("worker-1", "Worker");
+  const validate = (workerId = "") => new ConfiguredIdentityValidator(workerId).validate(identity);
+
+  it("accepts the configured worker-id and rejects any other identity", () => {
+    expect(() => validate("worker-1")).not.toThrow();
+    expect(() => validate(" worker-1 ")).not.toThrow();
+    expect(() => validate("worker-2")).toThrow(ConfigurationError);
+    expect(() => validate("worker-2")).toThrow(/identity\.worker-id/);
+  });
+
+  it("allows every identity when no worker-id is configured", () => {
+    expect(() => validate()).not.toThrow();
+    expect(() => validate("")).not.toThrow();
   });
 });
 

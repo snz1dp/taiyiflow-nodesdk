@@ -16,6 +16,7 @@ const SOURCES: Readonly<Record<string, Record<string, unknown>>> = {
   "taiyiflow-sdk": root,
   "taiyiflow-sdk/otel": await import("../../src/otel/index.js"),
   "taiyiflow-sdk/browser": await import("../../src/browser/index.js"),
+  "taiyiflow-sdk/worker": await import("../../src/worker/index.js"),
 };
 
 /** Same rule VitePress applies to page headings. */

@@ -15,6 +15,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ApiError, AuthenticationError, ConfigurationError } from "../../src/errors.js";
 import {
+  BOOTSTRAP_REJECTED_DETAIL,
+  STORED_CREDENTIAL_REJECTED_DETAIL,
   LOGIN_PAGE_DETAIL,
   PRINCIPAL_CREDENTIAL_HEADER,
   PersistentCredentials,
@@ -212,6 +214,152 @@ describe("persistent worker auth", () => {
       "Persistent token, device_id and base_url are required",
     );
     await expect(auth.authenticate("   ")).rejects.toThrow(ConfigurationError);
+  });
+});
+
+describe("deploy ticket bootstrap", () => {
+  function ticketExchange(): {
+    fetch: typeof fetch;
+    tickets: URLSearchParams[];
+    issued: { form: URLSearchParams; authorization: string }[];
+    saltTokens: string[];
+    signs: string[];
+  } {
+    const tickets: URLSearchParams[] = [];
+    const issued: { form: URLSearchParams; authorization: string }[] = [];
+    const saltTokens: string[] = [];
+    const signs: string[] = [];
+    let ssoCalls = 0;
+    const fetchImpl = fakeFetch((url, init) => {
+      const form = new URLSearchParams(String(init.body));
+      const headers = init.headers as Record<string, string>;
+      if (url.pathname === "/xeai/sso/salt") {
+        saltTokens.push(url.searchParams.get("persistent_token") ?? "");
+        return SALT();
+      }
+      if (url.pathname === "/xeai/logged/persistent_token") {
+        issued.push({ form, authorization: headers.Authorization ?? "" });
+        return json(200, { code: 0, data: { ticket: "issued-persistent" } });
+      }
+      if (url.pathname === "/xeai/sso" && form.has("websso_token")) {
+        tickets.push(form);
+        return json(200, { code: 0, data: { access_token: "session-1" } });
+      }
+      expect(url.pathname, `${url.pathname} ${String(init.body)}`).toBe("/xeai/sso");
+      ssoCalls += 1;
+      signs.push(form.get("sign") ?? "");
+      return json(200, { code: 0, data: { access_token: `access-${ssoCalls}` } });
+    });
+    return { fetch: fetchImpl, tickets, issued, saltTokens, signs };
+  }
+
+  it("trades the one-time ticket for its own persistent token, then refreshes with that token", async () => {
+    const seen = ticketExchange();
+    const store = new MemoryCredentialStore();
+    const auth = WorkerAuth.ssoTicket("one-time-ticket", store, "", { fetch: seen.fetch });
+
+    await auth.authenticate("https://example.test");
+
+    expect(seen.tickets).toEqual([new URLSearchParams({ websso_token: "one-time-ticket" })]);
+    expect(seen.issued).toHaveLength(1);
+    const deviceId = seen.issued[0]?.form.get("device_id") ?? "";
+    // 持久令牌按 (用户, device_id) 唯一，实例用自己的 device_id 才不会挤掉桌面端登录
+    expect(deviceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(seen.issued[0]?.authorization).toBe("Bearer session-1");
+    expect(auth.deviceId).toBe(deviceId);
+    expect(auth.accessToken()).toBe("session-1");
+    expect(store.credentials).toEqual(new PersistentCredentials("issued-persistent", deviceId, "session-1"));
+
+    const refreshed = await auth.refresh();
+
+    expect(refreshed).toBe(true);
+    expect(seen.tickets).toHaveLength(1);
+    expect(seen.issued).toHaveLength(1);
+    expect(seen.saltTokens).toEqual(["issued-persistent"]);
+    expect(seen.signs).toEqual([
+      createHash("sha256").update(`${deviceId}salt`).digest("base64"),
+    ]);
+  });
+
+  it("uses its own device ID when the configuration provides one", async () => {
+    const seen = ticketExchange();
+
+    await WorkerAuth.ssoTicket("one-time-ticket", new MemoryCredentialStore(), "device-1", {
+      fetch: seen.fetch,
+    }).authenticate("https://example.test");
+
+    expect(seen.issued[0]?.form.get("device_id")).toBe("device-1");
+  });
+
+  it("prefers stored credentials over the ticket", async () => {
+    const seen = ticketExchange();
+    const auth = WorkerAuth.ssoTicket(
+      "one-time-ticket",
+      new MemoryCredentialStore(
+        new PersistentCredentials("stored-persistent", "stored-device", "old-access"),
+      ),
+      "configured-device",
+      { fetch: seen.fetch },
+    );
+    expect(auth.deviceId).toBe("stored-device");
+    expect(auth.accessToken()).toBe("old-access");
+
+    await auth.authenticate("https://example.test");
+
+    expect(seen.tickets).toHaveLength(0);
+    expect(seen.issued).toHaveLength(0);
+    expect(seen.saltTokens).toEqual(["stored-persistent"]);
+  });
+
+  it.each([
+    ["a non-zero code", () => json(200, { code: 1 })],
+    ["HTTP 401", () => json(401, { code: 401 })],
+  ])("asks to export again when its own persistent token is rejected with %s", async (_, response) => {
+    const seen = ticketExchange();
+    const exchange = fakeFetch((url, init) =>
+      url.pathname === "/xeai/sso" && !new URLSearchParams(String(init.body)).has("websso_token")
+        ? response()
+        : seen.fetch(url, init),
+    );
+    const store = new MemoryCredentialStore(
+      new PersistentCredentials("stored-persistent", "stored-device", "old-access"),
+    );
+    const auth = WorkerAuth.ssoTicket("one-time-ticket", store, "", { fetch: exchange });
+
+    await expect(auth.authenticate("https://example.test")).rejects.toThrow(
+      STORED_CREDENTIAL_REJECTED_DETAIL,
+    );
+    expect(store.clearCalls).toBe(1);
+    expect(seen.tickets).toHaveLength(0);
+  });
+
+  it("fails clearly when the ticket is empty and nothing is stored", async () => {
+    const auth = WorkerAuth.ssoTicket("", new MemoryCredentialStore(), "");
+
+    await expect(auth.authenticate("https://example.test")).rejects.toThrow(
+      "A deploy ticket or stored credentials are required",
+    );
+  });
+
+  it.each([
+    ["a non-zero code", () => json(200, { code: 1, msg: "invalid ticket" })],
+    ["HTTP 401", () => json(401, { code: 401 })],
+  ])("asks to export the deploy configuration again when the ticket is rejected with %s", async (_, response) => {
+    const seen = ticketExchange();
+    const sso = fakeFetch((url) =>
+      url.pathname === "/xeai/sso" ? response() : seen.fetch(url, { method: "POST", body: "" }),
+    );
+    const store = new MemoryCredentialStore();
+    const auth = WorkerAuth.ssoTicket("one-time-ticket", store, "", { fetch: sso });
+
+    await expect(auth.authenticate("https://example.test")).rejects.toThrow(
+      BOOTSTRAP_REJECTED_DETAIL,
+    );
+    await expect(auth.authenticate("https://example.test")).rejects.not.toThrow(
+      /one-time-ticket/,
+    );
+    expect(store.clearCalls).toBe(0);
+    expect(seen.issued).toHaveLength(0);
   });
 });
 

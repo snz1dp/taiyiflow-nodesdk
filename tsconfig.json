@@ -16,6 +16,7 @@
       "taiyiflow-sdk": ["./src/index.ts"],
       "taiyiflow-sdk/browser": ["./src/browser/index.ts"],
       "taiyiflow-sdk/otel": ["./src/otel/index.ts"],
+      "taiyiflow-sdk/worker": ["./src/worker/index.ts"],
       "#sdk": ["./src/index.ts"]
     },
     "noEmit": true

@@ -518,6 +518,8 @@ export {
 } from "./worker/approvals.js";
 
 export {
+  BOOTSTRAP_REJECTED_DETAIL,
+  STORED_CREDENTIAL_REJECTED_DETAIL,
   PRINCIPAL_CREDENTIAL_HEADER,
   PRINCIPAL_CREDENTIAL_PREFIX,
   PersistentWorkerAuth,

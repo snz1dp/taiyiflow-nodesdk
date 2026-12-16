@@ -156,7 +156,7 @@ try {
 
 1. `detail` 是 SDK 的两种文案之一：说明命中了登录页或登录重定向，且换牌后仍然如此，或者根本没有配置换牌回调。走第 2 步。
 2. 直接使用 `TaiyiAgent` 时，换牌回调是构造参数 `onUnauthorized`（无参数，可同步或异步）；未配置则 SDK 遇到 401 直接抛错。对话 WS 与 REST 每次请求都通过 `accessToken` 回调（未配置时回落到 `apiKey`）读取令牌，确认回调确实更新了它所读取的令牌来源。
-3. 使用 `DigitalWorker` 时，只有 `persistent_token` 认证形态支持自动换牌；`api_key` 与 `jwt` 形态遇到 401 直接失败。
+3. 使用 `DigitalWorker` 时，只有 `persistent_token`、`sso_ticket` 认证形态支持自动换牌；`api_key` 与 `jwt` 形态遇到 401 直接失败。
 4. 网关的登录页路径不含 `/login` 时，Worker 在 `worker.yml` 顶层配置 `login-path-patterns`（列表，声明即替换默认值）：
 
 ```yaml
@@ -453,10 +453,22 @@ for await (const event of session.chat("把结果写入 notes.md")) {
 **原因与处理**：
 
 - 前两种情况下 SDK 会清空本地加密凭证存储（`auth.credential-file`），需要重新获取 `persistentToken` 并更新环境变量后重启。注意 `persistentToken` 是一次性轮换的：如果新令牌已经写入凭证文件而旧的环境变量被再次使用，同样会被拒绝。
+- 先核对 `auth.device-id`（未配置时为顶层 `device-id`）是否等于该 `persistentToken` **签发时绑定**的 `device_id`。换牌签名由 `device_id` 与盐值计算，令牌正确但设备 ID 不一致时换牌同样被拒绝；此时更换令牌无效，应改回签发时的设备 ID，或用当前设备 ID 重新签发令牌。
 - 后两种情况本地凭证保留，恢复网络或网关后重启即可。换牌接口的登录页判定只识别 `/login` 路径。
 - 换牌接口位于网关根路径（`/xeai/sso/salt`、`/xeai/sso`），网关与业务通道地址不同时通过 `auth-base-url` 指定换牌基址。
 
-Worker 运行期间 REST 调用遇到 401 时，`persistent_token` 形态会自动换牌一次并重试；`api_key` / `jwt` 形态不支持换牌，401 直接失败。
+Worker 运行期间 REST 调用遇到 401 时，`persistent_token`、`sso_ticket` 形态会自动换牌一次并重试；`api_key` / `jwt` 形态不支持换牌，401 直接失败。
+
+### 部署票据失效
+
+**现象**：`auth.type` 为 `sso_ticket` 的实例首次启动时报 `AuthenticationError`，消息为 `部署票据无效或已过期，请在桌面端重新导出部署配置`。
+
+**原因与处理**：
+
+- 部署票据自桌面端导出起 30 分钟内有效且只能用一次，超时、已使用过或凭据文件被改动都会被拒绝；SDK 不清除已保存的凭证，也不会在消息里带上票据本身。
+- 在桌面端重新导出部署配置（或重新「部署到后台」）。重新导出会重置接入凭证，上次导出的配置随之失效。
+- 加密凭证存储里已有持久令牌时票据不会被使用；出现该说明说明本地没有可用的持久令牌。`auth.credential-file` 与 `auth.key-file` 须放在持久卷上，否则实例重建后会再次需要票据。
+- 保存下来的持久令牌连续 30 天未被使用会过期，之后同样须重新导出部署配置。此时实例已保存的持久令牌被平台拒绝，消息为 `助理登录凭证已失效，请在桌面端重新导出部署配置`；SDK 清除加密凭证存储，重新导出后用新票据重新申请。
 
 ### 任务已派发但未执行
 

@@ -94,6 +94,8 @@
   - [`src/browser/network.ts`](#srcbrowsernetworkts)
   - [`src/browser/login-gate.ts`](#srcbrowserlogin-gatets)
   - [`src/browser/runtime.ts`](#srcbrowserruntimets)
+- [子路径 `taiyiflow-sdk/worker`](#子路径-taiyiflow-sdkworker)
+  - [`src/worker/identity.ts`](#srcworkeridentityts)
 
 ## 包根 `taiyiflow-sdk`
 
@@ -1904,7 +1906,7 @@ Extracts the shell command text (`command`, then `raw_command`); arrays are join
 
 函数。
 
-Prefers the structured `command + args` form so argv literals are never re-tokenized as shell text.
+无说明。
 
 `function analyzeCommandArguments(arguments_: unknown): AnalysisResult | undefined;`
 
@@ -2638,7 +2640,7 @@ Notification REST fallback for the unread pull after a restart.
 
 类。`class PlatformProbeClient`
 
-Liveness/readiness probes and server version. All endpoints require authentication: the gateway intercepts anonymous access to `/health` and `/api/health_check` with a 302/401 redirect.
+Liveness/readiness probes and server version. All endpoints require authentication: the gateway intercepts anonymous access to `/health` and `/api/health_check` with a 302/401 redirect (confirmed by integration testing 2026-12-14).
 
 - `constructor(rest: RestClient)`
 - `health(): Promise<JsonObject>`
@@ -4753,6 +4755,26 @@ type DecisionEvaluator = Pick<PermissionHook, "onPermission"> & { evaluate?(sess
 
 ### `src/worker/auth.ts`
 
+#### `BOOTSTRAP_REJECTED_DETAIL`
+
+值。
+
+无说明。
+
+```ts
+BOOTSTRAP_REJECTED_DETAIL = "\u90E8\u7F72\u7968\u636E\u65E0\u6548\u6216\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u5728\u684C\u9762\u7AEF\u91CD\u65B0\u5BFC\u51FA\u90E8\u7F72\u914D\u7F6E"
+```
+
+#### `STORED_CREDENTIAL_REJECTED_DETAIL`
+
+值。
+
+A ticket-bootstrapped worker has no usable ticket any more once its own token is rejected.
+
+```ts
+STORED_CREDENTIAL_REJECTED_DETAIL = "\u52A9\u7406\u767B\u5F55\u51ED\u8BC1\u5DF2\u5931\u6548\uFF0C\u8BF7\u5728\u684C\u9762\u7AEF\u91CD\u65B0\u5BFC\u51FA\u90E8\u7F72\u914D\u7F6E"
+```
+
 #### `PRINCIPAL_CREDENTIAL_HEADER`
 
 值。
@@ -4775,7 +4797,7 @@ type DecisionEvaluator = Pick<PermissionHook, "onPermission"> & { evaluate?(sess
 
 无说明。
 
-- `constructor(token: string, deviceId: string, store: CredentialStore, init?: PersistentWorkerAuthInit)`
+- `constructor(token: string, deviceId: string, store: CredentialStore, init?: PersistentWorkerAuthInit, bootstrap?: boolean)`
 - `get supportsRefresh(): boolean`
 - `get deviceId(): string | undefined`
 - `get humanAccount(): boolean`
@@ -4799,6 +4821,7 @@ Gateway credential of a worker. A generation counter tells callers whether a tok
 - `static apiKey(apiKey: string): WorkerAuth`
 - `static jwt(token: string): WorkerAuth`
 - `static persistentToken(token: string, deviceId: string, store: CredentialStore, init?: PersistentWorkerAuthInit): WorkerAuth`
+- `static ssoTicket(ticket: string, store: CredentialStore, deviceId?: string, init?: PersistentWorkerAuthInit): WorkerAuth` — Bootstraps from a one-time deploy ticket: the worker trades it for a persistent token of its own and keeps that in the store. A stored credential wins over the ticket, so the ticket is only used on first start.
 - `get generation(): number` — Increases whenever the access token may have changed.
 - `get deviceId(): string | undefined`
 - `get supportsRefresh(): boolean`
@@ -5039,7 +5062,9 @@ In-memory record of todos this worker dispatched as the source side. Only the id
 
 无说明。
 
-`WorkerAuthType: { readonly API_KEY: "api_key"; readonly JWT: "jwt"; readonly PERSISTENT_TOKEN: "persistent_token"; }`
+```ts
+WorkerAuthType: { readonly API_KEY: "api_key"; readonly JWT: "jwt"; readonly PERSISTENT_TOKEN: "persistent_token"; /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */ readonly SSO_TICKET: "sso_ticket"; }
+```
 
 #### `WorkerConfig`
 
@@ -5070,7 +5095,7 @@ Validated `worker.yml`; secrets are referenced by environment variable name only
 - `tools: WorkerToolsConfig`
 - `static load(file: string): Promise<WorkerConfig>`
 - `static parse(source: string): WorkerConfig`
-- `createAuth(secrets?: Readonly<Record<string, string | undefined>>): WorkerAuth` — Resolves the secrets named by this configuration; nothing is read from the file itself.
+- `createAuth(secrets?: Readonly<Record<string, string | undefined>>): WorkerAuth` — Resolves the secrets named by this configuration, or reads them from the file named by `auth.secrets-file`; the configuration object itself never holds a credential.
 
 #### `buildWorker`
 
@@ -5129,6 +5154,7 @@ Loads the configuration, starts the worker and resolves when a stop is requested
 - `credentialFile?: string`
 - `keyFile?: string`
 - `principalCredentialSecret: string` — Environment variable that holds the optional `tyac-` principal credential.
+- `secretsFile?: string` — JSON file holding the credentials in plaintext (`token`, optional `principal-credential`); exclusive with the two `*-secret` names. Only the path is kept here, never the contents.
 
 #### `WorkerExecutionConfig`
 
@@ -5800,3 +5826,25 @@ The part of `playwright-core` the runtime calls; the real module satisfies it as
 无说明。
 
 - `driver?: () => Promise<BrowserDriver>` — Replaces the `playwright-core` driver; used by tests and alternative Chromium hosts.
+
+## 子路径 `taiyiflow-sdk/worker`
+
+### `src/worker/identity.ts`
+
+#### `ConfiguredIdentityValidator`
+
+类。`class ConfiguredIdentityValidator implements WorkerIdentityValidator`
+
+Built-in identity check: once a `workerId` is configured, only that identity is accepted; an empty one allows every identity. It is a floor, not a replacement for the operator's own identity governance. Referenced from `worker.yml` as `taiyiflow-sdk/worker#ConfiguredIdentityValidator`; the loader passes `identity.worker-id`.
+
+- `workerId: string`
+- `constructor(workerId: string)`
+- `validate(identity: WorkerIdentity): void`
+
+#### `WorkerIdentityValidator`
+
+接口。`interface WorkerIdentityValidator`
+
+Third-party identity check of an identity, its role and its abilities.
+
+- `validate(identity: WorkerIdentity, role: WorkerRole, abilities: readonly Ability[]): Promise<void> | void`

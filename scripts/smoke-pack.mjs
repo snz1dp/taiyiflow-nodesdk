@@ -80,6 +80,16 @@ try {
     "console.log('browser exports:', JSON.stringify(names));",
   ].join("\n");
   run(process.execPath, ["--input-type=module", "-e", browserScript], workDir);
+  // The worker subpath is what a worker.yml references by package name (self-reference).
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "const worker = await import('taiyiflow-sdk/worker'); if (typeof worker.ConfiguredIdentityValidator !== 'function') throw new Error('taiyiflow-sdk/worker missing ConfiguredIdentityValidator');",
+    ],
+    workDir,
+  );
   console.log(`pack smoke passed: ${packed.filename} (${packed.files.length} files)`);
 } finally {
   rmSync(workDir, { recursive: true, force: true });

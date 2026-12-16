@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { ApiError, AuthenticationError, ConfigurationError, TransportError } from "../errors.js";
 import {
@@ -12,6 +12,10 @@ export const PRINCIPAL_CREDENTIAL_PREFIX = "tyac-";
 export const PRINCIPAL_CREDENTIAL_HEADER = "X-Taiyi-Principal-Credential";
 const REJECTED_STATUSES = new Set([400, 401, 403, 410]);
 const EXCHANGE_TIMEOUT_MS = 10_000;
+export const BOOTSTRAP_REJECTED_DETAIL =
+  "部署票据无效或已过期，请在桌面端重新导出部署配置";
+/** A ticket-bootstrapped worker has no usable ticket any more once its own token is rejected. */
+export const STORED_CREDENTIAL_REJECTED_DETAIL = "助理登录凭证已失效，请在桌面端重新导出部署配置";
 
 export interface PersistentWorkerAuthInit {
   readonly fetch?: typeof fetch;
@@ -40,6 +44,15 @@ export abstract class WorkerAuth {
     init: PersistentWorkerAuthInit = {},
   ): WorkerAuth {
     return new PersistentWorkerAuth(token, deviceId, store, init);
+  }
+
+  /**
+   * Bootstraps from a one-time deploy ticket: the worker trades it for a persistent token of its
+   * own and keeps that in the store. A stored credential wins over the ticket, so the ticket is
+   * only used on first start.
+   */
+  static ssoTicket(ticket: string, store: CredentialStore, deviceId = "", init: PersistentWorkerAuthInit = {}): WorkerAuth {
+    return new PersistentWorkerAuth(ticket, deviceId, store, init, true);
   }
 
   /** Increases whenever the access token may have changed. */
@@ -213,18 +226,33 @@ export class PersistentWorkerAuth extends WorkerAuth {
   private deviceIdentity: string | undefined;
   private token: string | undefined;
   private baseUrl: string | undefined;
+  /** The one-time deploy ticket, held only until it has been traded for a persistent token. */
+  private bootstrapTicket: string | undefined;
 
   constructor(
     token: string,
     deviceId: string,
     store: CredentialStore,
     init: PersistentWorkerAuthInit = {},
+    bootstrap = false,
   ) {
     super();
     this.store = store;
     this.fetchImpl = init.fetch ?? fetch;
-    this.persistentToken = token.trim() || undefined;
     this.deviceIdentity = deviceId.trim() || undefined;
+    if (bootstrap) {
+      this.bootstrapTicket = token.trim() || undefined;
+      const stored = store.load();
+      if (stored !== undefined) {
+        this.persistentToken = stored.persistentToken;
+        this.deviceIdentity = stored.deviceId;
+        this.token = stored.accessToken;
+      } else {
+        this.deviceIdentity ??= randomBytes(16).toString("hex");
+      }
+      return;
+    }
+    this.persistentToken = token.trim() || undefined;
     if (this.persistentToken === undefined) {
       const stored = store.load();
       if (stored !== undefined) {
@@ -264,8 +292,15 @@ export class PersistentWorkerAuth extends WorkerAuth {
   private async exchange(): Promise<void> {
     const token = this.persistentToken;
     const deviceId = this.deviceIdentity;
-    if (!token || !deviceId || this.baseUrl === undefined) {
+    if (this.baseUrl === undefined || !deviceId) {
       throw new AuthenticationError("Persistent token, device_id and base_url are required");
+    }
+    if (!token) {
+      if (this.bootstrapTicket === undefined) {
+        throw new AuthenticationError("A deploy ticket or stored credentials are required");
+      }
+      await this.bootstrap(deviceId);
+      return;
     }
     try {
       const salt = await this.json(
@@ -292,9 +327,10 @@ export class PersistentWorkerAuth extends WorkerAuth {
       this.persistentToken = persistent;
       this.token = access;
     } catch (error) {
+      const rejectedDetail = this.rejectedDetail();
       if (error instanceof ExchangeRejected) {
         this.clearRejected();
-        throw new AuthenticationError("Persistent credentials were rejected");
+        throw new AuthenticationError(rejectedDetail);
       }
       if (error instanceof ExchangeLogin) {
         throw new AuthenticationError(LOGIN_PAGE_DETAIL);
@@ -302,9 +338,7 @@ export class PersistentWorkerAuth extends WorkerAuth {
       if (error instanceof ExchangeStatus) {
         if (REJECTED_STATUSES.has(error.status)) {
           this.clearRejected();
-          throw new AuthenticationError(
-            `Persistent credentials were rejected (HTTP ${error.status})`,
-          );
+          throw new AuthenticationError(`${rejectedDetail} (HTTP ${error.status})`);
         }
         throw new AuthenticationError(
           `Persistent credential exchange failed (HTTP ${error.status})`,
@@ -312,6 +346,48 @@ export class PersistentWorkerAuth extends WorkerAuth {
       }
       throw new AuthenticationError(
         `Persistent credential exchange failed (${error instanceof Error ? error.name : "Error"})`,
+      );
+    }
+  }
+
+  /**
+   * Trades the one-time deploy ticket for a session token and then for a persistent token of this
+   * worker's own, and stores it. A rejected ticket leaves the store untouched: the only way
+   * forward is exporting the deploy configuration again.
+   */
+  private async bootstrap(deviceId: string): Promise<void> {
+    const form = { "Content-Type": "application/x-www-form-urlencoded" };
+    try {
+      const session = await this.json(`${this.baseUrl}/xeai/sso`, {
+        method: "POST",
+        headers: form,
+        body: new URLSearchParams({ websso_token: this.bootstrapTicket ?? "" }).toString(),
+      });
+      const sessionToken = requiredText(session, "access_token");
+      const issued = await this.json(`${this.baseUrl}/xeai/logged/persistent_token`, {
+        method: "POST",
+        headers: { ...form, Authorization: `Bearer ${sessionToken}` },
+        body: new URLSearchParams({ device_id: deviceId }).toString(),
+      });
+      const persistent = requiredText(issued, "ticket");
+      this.store.save(new PersistentCredentials(persistent, deviceId, sessionToken));
+      this.persistentToken = persistent;
+      this.token = sessionToken;
+    } catch (error) {
+      if (error instanceof ExchangeRejected) {
+        throw new AuthenticationError(BOOTSTRAP_REJECTED_DETAIL);
+      }
+      if (error instanceof ExchangeLogin) {
+        throw new AuthenticationError(LOGIN_PAGE_DETAIL);
+      }
+      if (error instanceof ExchangeStatus) {
+        if (REJECTED_STATUSES.has(error.status)) {
+          throw new AuthenticationError(BOOTSTRAP_REJECTED_DETAIL);
+        }
+        throw new AuthenticationError(`SSO ticket exchange failed (HTTP ${error.status})`);
+      }
+      throw new AuthenticationError(
+        `SSO ticket exchange failed (${error instanceof Error ? error.name : "Error"})`,
       );
     }
   }
@@ -346,6 +422,13 @@ export class PersistentWorkerAuth extends WorkerAuth {
       throw new TransportError("Authentication response did not contain data");
     }
     return data;
+  }
+
+  /** A ticket-bootstrapped worker cannot fall back to its ticket, so it must say to export again. */
+  private rejectedDetail(): string {
+    return this.bootstrapTicket === undefined
+      ? "Persistent credentials were rejected"
+      : STORED_CREDENTIAL_REJECTED_DETAIL;
   }
 
   private clearRejected(): void {

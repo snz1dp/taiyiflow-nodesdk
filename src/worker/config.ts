@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,6 +37,8 @@ export const WorkerAuthType = {
   API_KEY: "api_key",
   JWT: "jwt",
   PERSISTENT_TOKEN: "persistent_token",
+  /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */
+  SSO_TICKET: "sso_ticket",
 } as const;
 export type WorkerAuthType = (typeof WorkerAuthType)[keyof typeof WorkerAuthType];
 
@@ -48,6 +51,11 @@ export interface WorkerAuthConfig {
   readonly keyFile?: string;
   /** Environment variable that holds the optional `tyac-` principal credential. */
   readonly principalCredentialSecret: string;
+  /**
+   * JSON file holding the credentials in plaintext (`token`, optional `principal-credential`);
+   * exclusive with the two `*-secret` names. Only the path is kept here, never the contents.
+   */
+  readonly secretsFile?: string;
 }
 
 export interface WorkerIdentityConfig {
@@ -627,6 +635,7 @@ export class WorkerConfig {
       credentialFile: optionalPath(auth["credential_file"]),
       keyFile: optionalPath(auth["key_file"]),
       principalCredentialSecret: text(auth, "principal_credential_secret"),
+      secretsFile: optionalPath(auth["secrets_file"]),
     };
     const identity = mapping(values["identity"], "identity");
     this.identity = {
@@ -718,33 +727,68 @@ export class WorkerConfig {
     return new WorkerConfig(kebab(raw as Raw));
   }
 
-  /** Resolves the secrets named by this configuration; nothing is read from the file itself. */
+  /**
+   * Resolves the secrets named by this configuration, or reads them from the file named by
+   * `auth.secrets-file`; the configuration object itself never holds a credential.
+   */
   createAuth(secrets: Readonly<Record<string, string | undefined>> = process.env): WorkerAuth {
-    const token = this.auth.tokenSecret ? (secrets[this.auth.tokenSecret] ?? "") : "";
-    let auth: WorkerAuth;
-    if (this.auth.type === WorkerAuthType.PERSISTENT_TOKEN) {
-      if (this.auth.credentialFile === undefined || this.auth.keyFile === undefined) {
+    const file = this.auth.secretsFile;
+    if (file !== undefined) {
+      const conflicting = [
+        this.auth.tokenSecret ? "auth.token-secret" : "",
+        this.auth.principalCredentialSecret ? "auth.principal-credential-secret" : "",
+      ].filter(Boolean);
+      if (conflicting.length > 0) {
         throw new ConfigurationError(
-          "auth.credential-file and auth.key-file are required for persistent tokens",
+          `auth.secrets-file cannot be combined with ${conflicting.join(", ")}: ${file}`,
         );
       }
-      auth = WorkerAuth.persistentToken(
-        token,
-        this.auth.deviceId || this.deviceId,
-        new EncryptedFileCredentialStore(this.auth.credentialFile, this.auth.keyFile, {
-          workspace: this.workspace,
-        }),
-      );
+    }
+    const fromFile = file === undefined ? undefined : readSecretsFile(file);
+    const token =
+      fromFile === undefined
+        ? this.auth.tokenSecret
+          ? (secrets[this.auth.tokenSecret] ?? "")
+          : ""
+        : (fromFile["token"] ?? "");
+    let auth: WorkerAuth;
+    if (
+      this.auth.type === WorkerAuthType.PERSISTENT_TOKEN ||
+      this.auth.type === WorkerAuthType.SSO_TICKET
+    ) {
+      if (this.auth.credentialFile === undefined || this.auth.keyFile === undefined) {
+        throw new ConfigurationError(
+          "auth.credential-file and auth.key-file are required for persistent tokens and SSO tickets",
+        );
+      }
+      const store = new EncryptedFileCredentialStore(this.auth.credentialFile, this.auth.keyFile, {
+        workspace: this.workspace,
+      });
+      if (this.auth.type === WorkerAuthType.SSO_TICKET && !token.trim()) {
+        throw new ConfigurationError(
+          "A deploy ticket is required for sso_ticket: put it in the token key of auth.secrets-file",
+        );
+      }
+      auth =
+        this.auth.type === WorkerAuthType.SSO_TICKET
+          ? WorkerAuth.ssoTicket(token, store, this.auth.deviceId || this.deviceId)
+          : WorkerAuth.persistentToken(token, this.auth.deviceId || this.deviceId, store);
     } else {
       if (!token.trim()) {
         throw new ConfigurationError(
-          `Secret is missing or blank: ${this.auth.tokenSecret || "<unset>"}`,
+          file === undefined
+            ? `Secret is missing or blank: ${this.auth.tokenSecret || "<unset>"}`
+            : `Token is blank in auth.secrets-file: ${file}`,
         );
       }
       auth =
         this.auth.type === WorkerAuthType.API_KEY
           ? WorkerAuth.apiKey(token)
           : WorkerAuth.jwt(token);
+    }
+    if (fromFile !== undefined) {
+      const credential = fromFile["principal-credential"];
+      return credential === undefined ? auth : auth.withPrincipalCredential(credential);
     }
     const name = this.auth.principalCredentialSecret;
     if (!name) {
@@ -756,6 +800,39 @@ export class WorkerConfig {
     }
     return auth.withPrincipalCredential(credential);
   }
+}
+
+/**
+ * Reads the JSON file named by `auth.secrets-file`: `token` is required, `principal-credential`
+ * is optional. Failures name the path only, never the contents.
+ */
+function readSecretsFile(
+  file: string,
+): Readonly<Record<"token" | "principal-credential", string | undefined>> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (typeof (error as { code?: unknown }).code === "string") {
+      throw new ConfigurationError(`Unable to read auth.secrets-file: ${file}`);
+    }
+    throw new ConfigurationError(`auth.secrets-file must be a JSON object: ${file}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ConfigurationError(`auth.secrets-file must be a JSON object: ${file}`);
+  }
+  const values = parsed as Record<string, unknown>;
+  const token = values["token"];
+  if (typeof token !== "string") {
+    throw new ConfigurationError(`auth.secrets-file is missing the "token" key: ${file}`);
+  }
+  const credential = values["principal-credential"];
+  if (credential !== undefined && (typeof credential !== "string" || !credential.trim())) {
+    throw new ConfigurationError(
+      `auth.secrets-file "principal-credential" must be a non-blank string: ${file}`,
+    );
+  }
+  return { token, "principal-credential": credential as string | undefined };
 }
 
 export interface WorkerExtensions {
@@ -776,6 +853,7 @@ async function extension(
   name: string,
   method: string,
   load: ExtensionLoader,
+  args: readonly unknown[] = [],
 ): Promise<unknown> {
   if (!path_.trim()) {
     throw new ConfigurationError(`extensions.${name} is required`);
@@ -793,7 +871,9 @@ async function extension(
     throw new ConfigurationError(`Unable to load extension: ${path_}`);
   }
   const instance =
-    typeof exported === "function" ? construct(exported as new () => unknown, path_) : exported;
+    typeof exported === "function"
+      ? construct(exported as new () => unknown, path_, args)
+      : exported;
   if (
     typeof instance !== "object" ||
     instance === null ||
@@ -815,9 +895,12 @@ function splitExtension(path_: string): [string, string] {
   return [specifier.trim(), attribute.trim()];
 }
 
-function construct(target: new () => unknown, path_: string): unknown {
+/** A class is instantiated without arguments unless its constructor declares parameters. */
+function construct(target: new () => unknown, path_: string, args: readonly unknown[]): unknown {
   try {
-    return new target();
+    return target.length > 0
+      ? new (target as new (...values: unknown[]) => unknown)(...args)
+      : new target();
   } catch {
     throw new ConfigurationError(`Unable to load extension: ${path_}`);
   }
@@ -836,6 +919,8 @@ export async function loadWorkerExtensions(
       "identity-validator",
       "validate",
       load,
+      // The only value a validator class may ask for: the fixed `identity.worker-id`, if any.
+      [config.identity.workerId],
     )) as WorkerIdentityValidator,
     workerRegistrar: (await optional(paths.workerRegistrar, "worker-registrar", "register")) as
       WorkerRegistrar | undefined,

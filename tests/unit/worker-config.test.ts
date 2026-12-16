@@ -11,6 +11,7 @@ import {
   applyRequestDefaults,
   buildWorker,
   ChatRequest,
+  ConfigurationError,
   createJsonLogger,
   loadWorkerExtensions,
   PermissionDecision,
@@ -247,7 +248,7 @@ collaboration-client-type: assistant
     expect(parsed.permissionPolicy).toBe("auto");
     expect(parsed.approvalChannel).toBe("local");
     expect(parsed.collaborationClientType).toBe("assistant");
-    expect(Object.values(WorkerAuthType)).toEqual(["api_key", "jwt", "persistent_token"]);
+    expect(Object.values(WorkerAuthType)).toEqual(["api_key", "jwt", "persistent_token", "sso_ticket"]);
     expect(Object.values(WorkerRole)).toEqual(["collaboration_worker", "primary_cli"]);
   });
 
@@ -489,6 +490,145 @@ describe("WorkerConfig.createAuth", () => {
     ).toThrow(/auth.credential-file and auth.key-file/);
   });
 
+  it("requires the encrypted credential files for a deploy ticket and falls back to the worker device ID", () => {
+    const directory = workspace();
+    const files = `  credential_file: ${directory}/secure/credentials.enc\n  key_file: ${directory}/secure/credentials.bin`;
+    const ticket = source(`  type: sso_ticket\n  token_secret: TEST_TOKEN\n${files}`).createAuth(secrets);
+    // 配置里没有 device_id 时由 Worker 自己生成
+    expect(ticket.deviceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(ticket.humanAccount).toBe(true);
+    const worker = parse(
+      `base_url: https://taiyi.test\ndevice_id: device-1\nauth:\n  type: sso_ticket\n  token_secret: TEST_TOKEN\n${files}`,
+    );
+    expect(worker.createAuth(secrets).deviceId).toBe("device-1");
+    expect(() =>
+      source("  type: sso_ticket\n  token_secret: TEST_TOKEN").createAuth(secrets),
+    ).toThrow(/auth.credential-file and auth.key-file/);
+    expect(() =>
+      source(`  type: sso_ticket\n  token_secret: TEST_TOKEN\n${files}`).createAuth({}),
+    ).toThrow(/A deploy ticket is required/);
+  });
+
+  describe("auth.secrets-file", () => {
+    const directory = (): string => workspace();
+    const secretsFile = (dir: string, contents: string): string => {
+      const file = path.join(dir, "taiyiflow-worker.secrets.json");
+      writeFileSync(file, contents);
+      return file;
+    };
+    const fromFile = (auth: string): WorkerConfig =>
+      parse(`base_url: https://taiyi.test\nauth:\n  type: api_key\n${auth}`);
+
+    it("reads the token and the optional principal credential without touching the environment", () => {
+      const dir = directory();
+      const file = secretsFile(
+        dir,
+        JSON.stringify({ token: "file-token", "principal-credential": "tyac-file" }),
+      );
+      const config = fromFile(`  secrets_file: ${file}`);
+      expect(config.auth.secretsFile).toBe(file);
+      expect(JSON.stringify(config)).not.toContain("file-token");
+      const tokenOnly = fromFile(
+        `  secrets_file: ${secretsFile(directory(), '{"token":"file-token"}')}`,
+      );
+      expect(tokenOnly.createAuth({}).accessToken()).toBe("file-token");
+      expect(tokenOnly.createAuth({}).principalCredential).toBeUndefined();
+      const created = config.createAuth({ TEST_TOKEN: "env-token", TYAC: "tyac-env" });
+      expect(created.accessToken()).toBe("file-token");
+      expect(created.principalCredential).toBe("tyac-file");
+      expect(created.humanAccount).toBe(false);
+    });
+
+    it("provides the initial token of a persistent token", () => {
+      const dir = directory();
+      const file = secretsFile(
+        dir,
+        '{"token":"persistent-file","principal-credential":"tyac-file"}',
+      );
+      const created = parse(
+        `base_url: https://taiyi.test
+workspace: ${dir}/worker
+auth:
+  type: persistent_token
+  device_id: device-1
+  credential_file: ${dir}/secure/credentials.enc
+  key_file: ${dir}/secure/credentials.key
+  secrets_file: ${file}`,
+      ).createAuth({ TEST_TOKEN: "env-token" });
+      expect(created.humanAccount).toBe(true);
+      expect(created.deviceId).toBe("device-1");
+      expect(created.principalCredential).toBe("tyac-file");
+    });
+
+    it("is exclusive with the two *-secret names and names only fields and the path", () => {
+      const dir = directory();
+      const file = secretsFile(dir, '{"token":"file-token"}');
+      const cases = [
+        `  token_secret: TEST_TOKEN\n  secrets_file: ${file}`,
+        `  principal_credential_secret: TYAC\n  secrets_file: ${file}`,
+      ];
+      for (const source of cases) {
+        const error = (() => {
+          try {
+            fromFile(source).createAuth({});
+            return undefined;
+          } catch (caught) {
+            return caught as Error;
+          }
+        })();
+        expect(error).toBeInstanceOf(ConfigurationError);
+        expect(error?.message).toContain(file);
+        expect(error?.message).toMatch(/auth\.secrets-file/);
+        expect(error?.message).not.toContain("file-token");
+      }
+      expect(() => fromFile(cases[0]!).createAuth({})).toThrow(
+        /auth\.secrets-file cannot be combined with auth\.token-secret/,
+      );
+      expect(() => fromFile(cases[1]!).createAuth({})).toThrow(
+        /auth\.secrets-file cannot be combined with auth\.principal-credential-secret/,
+      );
+    });
+
+    it("fails on a missing file, invalid JSON or a missing token, naming the path only", () => {
+      const dir = directory();
+      const secret = "sk-file-secret-value";
+      const cases = [
+        path.join(dir, "missing.json"),
+        secretsFile(directory(), `{"token":"${secret}" invalid`),
+        secretsFile(directory(), JSON.stringify({ "principal-credential": secret })),
+        secretsFile(directory(), JSON.stringify({ token: secret, "principal-credential": 42 })),
+      ];
+      for (const file of cases) {
+        const error = (() => {
+          try {
+            fromFile(`  secrets_file: ${file}`).createAuth({});
+            return undefined;
+          } catch (caught) {
+            return caught as Error;
+          }
+        })();
+        expect(error, file).toBeInstanceOf(ConfigurationError);
+        expect(error?.message, file).toContain(file);
+        expect(error?.message, file).not.toContain(secret);
+      }
+      expect(() => fromFile(`  secrets_file: ${cases[0]}`).createAuth({})).toThrow(
+        /Unable to read auth\.secrets-file/,
+      );
+      expect(() => fromFile(`  secrets_file: ${cases[1]}`).createAuth({})).toThrow(
+        /must be a JSON object/,
+      );
+      expect(() => fromFile(`  secrets_file: ${cases[2]}`).createAuth({})).toThrow(
+        /missing the "token" key/,
+      );
+    });
+
+    it("keeps the tyac- prefix check for the file's principal credential", () => {
+      const dir = directory();
+      const file = secretsFile(dir, '{"token":"file-token","principal-credential":"plain"}');
+      expect(() => fromFile(`  secrets_file: ${file}`).createAuth({})).toThrow(/tyac-/);
+    });
+  });
+
   it("overlays the principal credential from its own variable", () => {
     const parsed = source(
       "  type: api_key\n  token_secret: TEST_TOKEN\n  principal_credential_secret: TYAC",
@@ -498,6 +638,78 @@ describe("WorkerConfig.createAuth", () => {
     );
     expect(() => parsed.createAuth(secrets)).toThrow("Secret is missing or blank: TYAC");
     expect(() => parsed.createAuth({ ...secrets, TYAC: "plain" })).toThrow(/tyac-/);
+  });
+});
+
+describe("exported deploy configuration", () => {
+  it("loads the desktop export as is and builds the worker from it", async () => {
+    // Shape produced by the desktop app's export: worker.yml without plaintext secrets plus a
+    // secrets file next to it. Kept in step with the other two SDKs (kebab-case, UPPERCASE enums).
+    const dir = workspace();
+    const secretsFile = path.join(dir, "taiyiflow-worker.secrets.json");
+    const ticket = "one-time-ticket";
+    const credential = "tyac-export-sample";
+    writeFileSync(secretsFile, JSON.stringify({ token: ticket, "principal-credential": credential }));
+    const file = path.join(dir, "worker.yml");
+    writeFileSync(
+      file,
+      `base-url: https://gateway.example.com/taiyi/backend
+auth-base-url: https://gateway.example.com
+auth:
+  type: SSO_TICKET
+  secrets-file: ${secretsFile}
+  credential-file: ${dir}/secure/credentials.enc
+  key-file: ${dir}/secure/credentials.key
+identity:
+  worker-id: 3f2a9c1e-1111-4222-8333-444455556666
+  display-name: "研发助理"
+  role: COLLABORATION_WORKER
+workspace: ${dir}/worker
+state-dir: ${dir}/state
+extensions:
+  identity-validator: taiyiflow-sdk/worker#ConfiguredIdentityValidator
+`,
+    );
+    const config = await WorkerConfig.load(file);
+    expect(config.auth.type).toBe(WorkerAuthType.SSO_TICKET);
+    expect(config.auth.deviceId).toBe("");
+    expect(config.identity.role).toBe(WorkerRole.COLLABORATION_WORKER);
+    expect(config.identity.displayName).toBe("研发助理");
+    expect(JSON.stringify(config)).not.toContain(ticket);
+    expect(JSON.stringify(config)).not.toContain(credential);
+
+    // The package self-reference resolves to the built-in validator; no extra wiring is needed.
+    const extensions = await loadWorkerExtensions(config, (specifier) =>
+      specifier === "taiyiflow-sdk/worker"
+        ? import("../../src/worker/index.js")
+        : Promise.reject(new Error(`unexpected extension ${specifier}`)),
+    );
+    expect(() =>
+      extensions.identityValidator.validate(
+        new WorkerIdentity("3f2a9c1e-1111-4222-8333-444455556666", "研发助理"),
+        WorkerRole.COLLABORATION_WORKER,
+        [],
+      ),
+    ).not.toThrow();
+    expect(() =>
+      extensions.identityValidator.validate(
+        new WorkerIdentity("another-assistant", "研发助理"),
+        WorkerRole.COLLABORATION_WORKER,
+        [],
+      ),
+    ).toThrow(/identity\.worker-id/);
+
+    const auth = config.createAuth({});
+    expect(auth.humanAccount).toBe(true);
+    expect(auth.deviceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(auth.principalCredential).toBe(credential);
+    expect(auth.accessToken()).not.toContain(credential);
+
+    const created = buildWorker(config, extensions, {});
+    workers.push(created);
+    expect(created.identity?.workerId).toBe("3f2a9c1e-1111-4222-8333-444455556666");
+    expect(created.identity?.displayName).toBe("研发助理");
+    expect(JSON.stringify(created.healthStatus())).not.toContain(ticket);
   });
 });
 

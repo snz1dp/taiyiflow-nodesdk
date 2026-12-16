@@ -61,6 +61,24 @@ export interface WorkerIdentityValidator {
   ): Promise<void> | void;
 }
 
+/**
+ * Built-in identity check: once a `workerId` is configured, only that identity is accepted;
+ * an empty one allows every identity. It is a floor, not a replacement for the operator's own
+ * identity governance. Referenced from `worker.yml` as
+ * `taiyiflow-sdk/worker#ConfiguredIdentityValidator`; the loader passes `identity.worker-id`.
+ */
+export class ConfiguredIdentityValidator implements WorkerIdentityValidator {
+  constructor(readonly workerId: string) {}
+
+  validate(identity: WorkerIdentity): void {
+    if (this.workerId.trim() && identity.workerId !== this.workerId.trim()) {
+      throw new ConfigurationError(
+        "Worker identity does not match the configured identity.worker-id",
+      );
+    }
+  }
+}
+
 /** Registers a worker with the third-party identity system and returns the bound identity. */
 export interface WorkerRegistrar {
   register(

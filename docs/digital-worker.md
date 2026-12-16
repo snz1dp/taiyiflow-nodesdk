@@ -231,8 +231,11 @@ sequenceDiagram
 | JWT                | `jwt`              | `WorkerAuth.jwt(token)`                              | 否                 | `agentbot`             | 已有 JWT 签发体系           |
 | persistentToken    | `persistent_token` | `WorkerAuth.persistentToken(token, deviceId, store)` | 是，401 后换牌一次 | `text`                 | 以真人账号身份运行          |
 | 接入凭证（可叠加） | 不改变 `auth.type` | `auth.withPrincipalCredential(credential)`           | 否，需更换后重启   | `assistant`            | 以助理或智能体主体身份运行  |
+| 部署票据           | `sso_ticket`       | `WorkerAuth.ssoTicket(ticket, store, deviceId?)`     | 是，401 后换牌一次 | `text`                 | 桌面端导出的部署配置         |
 
-YAML 配置里写的都是**环境变量名**，不是凭证本身；直接构造 `DigitalWorker` 时由你从环境变量读出后传入。
+`persistent_token` 可以与 `tyac-` 接入凭证叠加。叠加后握手缺省 `client-type` 为 `assistant`（不再是 `text`），`human_account` 判定让位于主体声明：带接入凭证的 persistentToken Worker 自报 `assistant` 不会被拒绝。单独使用（未叠加）的 persistentToken 仍按真人账号处理。
+
+YAML 配置里写的都是**环境变量名**或**凭证文件的路径**，不是凭证本身：默认由 `auth.token-secret` / `auth.principal-credential-secret` 指向环境变量；也可以用 `auth.secrets-file` 指向一个 JSON 文件（见[凭证文件：`auth.secrets-file`](#凭证文件-auth-secrets-file)），两者互斥。直接构造 `DigitalWorker` 时由你读出凭证后传入。
 
 ### persistentToken 换牌
 
@@ -253,6 +256,24 @@ auth:
 
 `/xeai/sso` 外部身份服务不在平台后端仓库内，其行为需在部署环境单独确认。
 
+### 部署票据（`sso_ticket`）
+
+`sso_ticket` 用于桌面端「导出部署配置」或「部署到后台」生成的实例：桌面端只交出一个一次性部署票据，不交出用户自己的持久令牌。
+
+```yaml
+auth:
+  type: sso_ticket
+  secrets-file: /config/taiyiflow-worker.secrets.json
+  credential-file: /var/lib/taiyiflow-credentials/credentials.enc
+  key-file: /var/lib/taiyiflow-credentials/credentials.key
+```
+
+- 加密凭证存储里已有持久令牌时直接用它换牌，票据不再使用。
+- 没有保存的凭证时首次启动用票据换取会话令牌，再为这个实例申请它自己的持久令牌，换牌结果写入加密凭证存储；之后启动都走 persistentToken 流程。
+- 部署票据自导出起 30 分钟内有效且只能用一次。票据无效、已用过或已过期时启动失败并提示「部署票据无效或已过期，请在桌面端重新导出部署配置」，此时须在桌面端重新导出部署配置。
+- `device-id` 可省略：省略时取顶层的 `device-id`，仍为空则由 SDK 生成并随持久令牌保存。持久令牌按（用户，设备标识）唯一，实例使用自己的设备标识，不会使桌面端的登录失效。
+- `credential-file` 与 `key-file` 所在目录须放在持久卷上，否则实例重建后保存的持久令牌丢失，只能重新导出部署配置。
+
 ### 网关登录重定向识别
 
 凭证失效时，网关可能不返回 401，而是把请求重定向到登录页，或直接以 200 返回登录页。SDK 把以下两种响应按凭证失效处理：状态码为 301/302/303/307/308 且 `Location` 的路径包含登录路径片段；JSON 调用收到 2xx 但响应体不是 JSON 对象或数组。内置的登录路径片段是 `/login`，网关登录页在其他路径时在 `worker.yml` 顶层声明：
@@ -268,7 +289,7 @@ login-path-patterns:
 
 ## 身份与扩展 SPI
 
-Worker 不内置任何身份治理或审批实现，相关能力通过扩展接入。直接构造 `DigitalWorker` 时在初始化对象里传入实例；通过 YAML 运行时在 `extensions` 段写 `路径#导出名`，不带 `#` 时取模块的默认导出，类不加参数实例化：
+Worker 不内置任何身份治理或审批实现，相关能力通过扩展接入。直接构造 `DigitalWorker` 时在初始化对象里传入实例；通过 YAML 运行时在 `extensions` 段写 `路径#导出名`，不带 `#` 时取模块的默认导出，类不加参数实例化（唯一例外是 `identity-validator`：类声明了构造参数时，第一个参数传入配置的 `identity.worker-id`，供内置的 `ConfiguredIdentityValidator` 使用）。SDK 只内置一个下限实现 `ConfiguredIdentityValidator`，引用写法为 `taiyiflow-sdk/worker#ConfiguredIdentityValidator`：配置了 `identity.worker-id` 时，身份的 `workerId` 与之不一致即拒绝启动；未配置则放行。它不替代使用方自己的身份治理。
 
 | 配置                   | 需提供的方法                                              | 是否必填                  | 说明                                                     |
 | ---------------------- | --------------------------------------------------------- | ------------------------- | -------------------------------------------------------- |
@@ -526,6 +547,7 @@ Node SDK 不支持 `service-base-url`：工具结果一律经 `base-url` 回报�
 | `auth`                      | `device-id`                                                           | 空                                     | persistentToken 换牌用的设备 ID，优先于顶层 `device-id`                         |
 | `auth`                      | `credential-file` / `key-file`                                        | 无                                     | persistentToken 必填，必须不同且位于 workspace 外                               |
 | `auth`                      | `principal-credential-secret`                                         | 空                                     | 存放 `tyac-` 接入凭证的环境变量名                                               |
+| `auth`                      | `secrets-file`                                                        | 无                                     | 存放两段凭证明文的 JSON 文件路径；与上面两个 `*-secret` 互斥                    |
 | `identity`                  | `worker-id` / `display-name`                                          | 空                                     | 固定身份时两者都需要；使用 `worker-registrar` 时只需 `display-name`             |
 | `identity`                  | `role`                                                                | `collaboration_worker`                 | 或 `primary_cli`，此时实例 ID 保存在 `<workspace>/instance-id`                  |
 | `identity`                  | `abilities`                                                           | `[]`                                   | 能力名列表                                                                      |
@@ -573,13 +595,13 @@ Node SDK 不支持 `service-base-url`：工具结果一律经 `base-url` 回报�
 
 协同 WS 握手的 `client-type` 按 Worker 的认证形态推导：
 
-| 认证形态                  | 缺省 `client-type` |
-| ------------------------- | ------------------ |
-| API Key 或 JWT            | `agentbot`         |
-| persistentToken（人账号） | `text`             |
-| 叠加 `tyac-` 接入凭证     | `assistant`        |
+| 认证形态                                  | 缺省 `client-type` |
+| ----------------------------------------- | ------------------ |
+| API Key 或 JWT                            | `agentbot`         |
+| persistentToken（人账号，未叠加 `tyac-`） | `text`             |
+| 叠加 `tyac-` 接入凭证                     | `assistant`        |
 
-顶层 `collaboration-client-type`（直接构造时为 `collaborationClientType`）可显式指定 `text`/`agentbot`/`assistant`。persistentToken 是人账号，自报 `assistant` 或 `agentbot` 会在认证和连接之前报 `ConfigurationError`。
+顶层 `collaboration-client-type`（直接构造时为 `collaborationClientType`）可显式指定 `text`/`agentbot`/`assistant`。未叠加 `tyac-` 的 persistentToken 是人账号，自报 `assistant` 或 `agentbot` 会在认证和连接之前报 `ConfigurationError`。
 
 ```yaml
 auth-base-url: https://gateway.example.com # 换牌基址，可省略
@@ -598,6 +620,48 @@ identity:
 - 接入凭证只经 `X-Taiyi-Principal-Credential` 头发送，叠加在账号凭证之上，用于 Worker 发起的 REST、对话与协同握手；值不进入 URL、日志与异常文本。配置的环境变量缺失、为空或不以 `tyac-` 开头时，加载配置或构造 Worker 报错。
 - 接入凭证不在后端 REST 白名单内：带接入凭证的 Worker 调用待办、知会、通知策略接口会在本地被拒绝（`ConfigurationError`），不发起 HTTP。这些调用请使用账号凭证的 Worker。
 - 接入凭证是静态配置，失效后需要更换环境变量并重启，SDK 不会自动换新。
+
+接入凭证同样可以叠加在 persistentToken 或部署票据之上，桌面端导出的后台数字助理即以部署票据形态运行：
+
+```yaml
+auth-base-url: https://gateway.example.com # 换牌基址，可省略
+auth:
+  type: sso_ticket
+  secrets-file: /config/taiyiflow-worker.secrets.json
+  credential-file: /var/lib/taiyiflow-credentials/credentials.enc
+  key-file: /var/lib/taiyiflow-credentials/credentials.key
+identity:
+  worker-id: 3f2a9c1e-1111-4222-8333-444455556666 # 助理主体 ID
+```
+
+- 自行提供 `persistent_token` 时，它与 `device-id` 成对提供，且 `device-id` 必须是该持久令牌**签发时绑定**的那一个，不能事后更换；换牌签名由 `device_id` 计算，不一致会被换牌接口拒绝。
+- 叠加后握手缺省 `client-type` 为 `assistant`，不需要（也不应）再写 `collaboration-client-type`。
+- 带 `tyac-` 的 Worker 不能调用 `/agents/client/principals/*`，派发待办等操作需另用账号凭证的 Worker。
+
+#### 凭证文件：`auth.secrets-file`
+
+凭证既可以经 `*-secret` 指向的环境变量注入，也可以经 `auth.secrets-file` 指向的文件读取，后者适合不便设置环境变量的部署（例如桌面端导出的部署配置）：
+
+```yaml
+auth:
+  type: sso_ticket
+  secrets-file: /opt/assistant/taiyiflow-worker.secrets.json
+  credential-file: /opt/assistant/secure/credentials.enc
+  key-file: /opt/assistant/secure/credentials.key
+```
+
+```json
+{
+  "token": "<一次性部署票据>",
+  "principal-credential": "tyac-<接入凭证明文>"
+}
+```
+
+- 文件是 JSON 对象：`token` 必填，对应 `auth.token-secret` 指向的值（`sso_ticket` 形态下是一次性部署票据）；`principal-credential` 可选，对应 `auth.principal-credential-secret` 指向的值，仍须以 `tyac-` 开头（大小写不敏感）。
+- `auth.secrets-file` 不能与 `auth.token-secret`、`auth.principal-credential-secret` 同时出现；文件不存在、无法读取、不是合法 JSON 对象或缺少 `token` 时启动失败。这些报错只包含字段名与文件路径，不包含文件内容。
+- 凭证文件含明文，权限应收紧到运行用户（如 `0600`）。SDK 不修改它的权限。
+- 它与 `auth.credential-file` 不是一回事：后者是 SDK 自己维护的加密凭证存储（persistentToken 与部署票据必填），前者是部署方提供的明文凭证。
+- 相对路径按当前工作目录解析，建议写绝对路径。文件内容不做任何变量展开。
 
 ### 会话归属主体
 
@@ -663,7 +727,7 @@ Worker 的内置工具、媒体、SKILL 和浏览器默认全部关闭，按需�
 - **进程重启后以为任务已恢复**。重启后只有平台上仍为 `pending` 的任务会自动执行，其余任务靠对账同步状态；挂起的任务靠被动收养，不会被重新执行。
 - **以为停止进程会取消平台任务**。停止时在途任务只是本地脱离，平台上保持 `running`。
 - **以为断线重连会解除暂停**。显式暂停只能由 `resume()` 解除。
-- **把凭证写进 `worker.yml`**。配置里只能写环境变量名。
+- **把凭证写进 `worker.yml`**。配置里只能写环境变量名或凭证文件的路径；明文凭证放环境变量，或放在 `auth.secrets-file` 指向的独立文件里。
 - **`image-generation: on` 不加引号**。YAML 会把它解析为布尔值，配置加载报错。
 - **键名拼错却以为生效**。未识别的键不会报错也不会生效，配置后应核对启动日志中的 `client_id` 等信息，或对照上表逐项检查。
 - **带接入凭证的 Worker 调用待办接口**。这些接口在本地即被拒绝，需使用账号凭证。

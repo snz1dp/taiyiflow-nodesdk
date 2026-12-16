@@ -93,10 +93,10 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 | `permission-policy`                                                          | `confirm`                              | 工具权限总策略                                                                                                               |
 | `permission.rules` / `write-confirmation` / `categories`                     | 空                                     | 权限规则、写操作确认方式与分类策略，传给会话的权限门控                                                                       |
 | `approval.channel`                                                           | `platform`                             | 审批通道：平台审批为默认；`local` 需要自行提供 `extensions.approval-handler` 与 `approval-audit`，缺少适配器时写工具失败关闭 |
-| `auth.type`                                                                  | 必填                                   | `api_key` / `jwt` / `persistent_token`                                                                                       |
-| `auth.token-secret`                                                          | 空                                     | **环境变量名**，其值才是令牌；YAML 不保存令牌本身。`persistent_token` 之外的形式必填                                         |
-| `auth.device-id`                                                             | 空                                     | persistentToken 的设备标识；留空时取顶层的 `device-id`                                                                       |
-| `auth.credential-file` / `auth.key-file`                                     | 无                                     | `persistent_token` 必填：加密凭证文件与密钥文件，应位于 workspace 与 state 之外                                              |
+| `auth.type`                                                                  | 必填                                   | `api_key` / `jwt` / `persistent_token` / `sso_ticket`                                                                        |
+| `auth.token-secret`                                                          | 空                                     | **环境变量名**，其值才是令牌；YAML 不保存令牌本身。`persistent_token`、`sso_ticket` 之外的形式必填                           |
+| `auth.device-id`                                                             | 空                                     | persistentToken 的设备标识；留空时取顶层的 `device-id`（`sso_ticket` 仍为空时由 SDK 生成）                                  |
+| `auth.credential-file` / `auth.key-file`                                     | 无                                     | `persistent_token`、`sso_ticket` 必填：加密凭证文件与密钥文件，应位于 workspace 与 state 之外                                |
 | `auth.principal-credential-secret`                                           | 空                                     | 可选的接入凭证环境变量名（`tyac-` 开头的主体凭证）                                                                           |
 | `identity.worker-id`                                                         | 空                                     | 为空时需要 `extensions.worker-registrar` 向平台登记并取得身份                                                                |
 | `identity.display-name`                                                      | 空                                     | 平台展示名；没有固定 `worker-id` 时必填                                                                                      |
@@ -149,17 +149,30 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 
 运行时约定：
 
-| 项                        | 值                                                      | 说明                                                       |
-| ------------------------- | ------------------------------------------------------- | ---------------------------------------------------------- |
-| 用户                      | `taiyiflow`（10001）                                    | 非 root；只有 `/var/lib/taiyiflow` 归它所有                |
-| `NODE_ENV`                | `production`                                            |                                                            |
-| `TAIYIFLOW_WORKER_CONFIG` | `/config/worker.yml`                                    | 把实际配置以只读方式挂载到该路径；也可以用 `--config` 覆盖 |
-| 卷                        | `/var/lib/taiyiflow/worker`、`/var/lib/taiyiflow/state` | workspace 与 Outbox 状态                                   |
-| 端口                      | `8081`                                                  | 仅当 `health_check.port: 8081` 时监听                      |
+| 项                        | 值                                                      | 说明                                                                                      |
+| ------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 用户                      | `taiyiflow`（10001）                                    | 非 root；`/var/lib/taiyiflow` 与 `/var/lib/taiyiflow-credentials`（加密凭证目录）归它所有 |
+| `NODE_ENV`                | `production`                                            |                                                                                           |
+| `TAIYIFLOW_WORKER_CONFIG` | `/config/worker.yml`                                    | 把实际配置以只读方式挂载到该路径；也可以用 `--config` 覆盖                                |
+| 卷                        | `/var/lib/taiyiflow/worker`、`/var/lib/taiyiflow/state` | workspace 与 Outbox 状态                                                                  |
+| 端口                      | `8081`                                                  | 仅当 `health_check.port: 8081` 时监听                                                     |
 
-`docker.io` 不可达时，用 `--build-arg BASE_IMAGE=<镜像仓库>/node:22-bookworm-slim` 指定基础镜像。
+镜像构建默认使用国内镜像源，可按网络环境用 `--build-arg` 覆盖：
 
-镜像默认**不包含** `playwright-core` 与 Chromium。需要浏览器工具的 Worker 要自行扩展镜像，安装 `playwright-core` 与 Chromium 运行依赖，或使用 `remote_cdp` 模式连接外部浏览器（见[浏览器工具](browser.md)）。
+| 参数 | 默认值 | 用途 |
+| -------------------- | ---------------------------------------------------- | ------------------------------------------------------ |
+| `BASE_IMAGE`         | `docker.m.daocloud.io/library/node:22-bookworm-slim` | 基础镜像；境外可改为 `node:22-bookworm-slim`           |
+| `NPM_REGISTRY`       | `https://registry.npmmirror.com/`                    | npm 安装依赖的仓库；境外可改为 `https://registry.npmjs.org/` |
+| `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | 安装 Chromium 变体时 apt 换源用的主机名；境外可改为 `deb.debian.org` |
+| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.npmmirror.com/binaries/playwright` | Chromium 下载源；境外可改为 `https://playwright.azureedge.net` |
+
+默认构建参数 `INSTALL_CHROMIUM=false`，镜像**不包含** `playwright-core` 与 Chromium，体积更小。需要无头浏览器（`tools.browser.mode: headless`）时，构建时显式安装（与 Java SDK 一致）：
+
+```bash
+docker build --build-arg INSTALL_CHROMIUM=true -t taiyiflow-worker:chromium .
+```
+
+该变体会安装 `playwright-core` 和它配套的 Chromium，版本与 Java SDK 的 Playwright 1.49.0 匹配。浏览器固定安装在 `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`，运行期不会联网下载。也可以自行扩展镜像安装 `playwright-core` 与 Chromium 运行依赖，或使用 `remote_cdp` 模式连接外部浏览器（见[浏览器工具](browser.md)）。
 
 ## 健康检查
 

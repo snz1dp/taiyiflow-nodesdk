@@ -72,6 +72,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the worker image
-        run: docker build --tag taiyiflow-worker:ci .
+        # GitHub 托管的Runner在境外，换回官方源；Dockerfile 默认是国内镜像源
+        run: >-
+          docker build
+          --build-arg BASE_IMAGE=node:22-bookworm-slim
+          --build-arg NPM_REGISTRY=https://registry.npmjs.org/
+          --tag taiyiflow-worker:ci .
       - name: Start the bundled CLI without a platform
         run: docker run --rm taiyiflow-worker:ci --help

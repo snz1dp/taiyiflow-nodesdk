@@ -11,6 +11,7 @@ const ENTRIES = [
   { file: "index.d.ts", title: "包根 `taiyiflow-sdk`" },
   { file: "otel/index.d.ts", title: "子路径 `taiyiflow-sdk/otel`" },
   { file: "browser/index.d.ts", title: "子路径 `taiyiflow-sdk/browser`" },
+  { file: "worker/index.d.ts", title: "子路径 `taiyiflow-sdk/worker`" },
 ];
 
 const compact = (text) => text.replace(/\s+/g, " ").trim();
