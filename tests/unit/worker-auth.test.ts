@@ -563,15 +563,32 @@ describe("principal credential", () => {
       }),
     });
 
-    await auth.authenticate("https://business.example.test/api/", "https://sso.example.test/gw/");
+    await auth.authenticate("https://business.example.test/api/", "https://sso.example.test/prefix/xeai/");
     expect(auth.accessToken()).toBe("jwt-1");
     expect(await auth.refresh()).toBe(true);
     expect(seen).toEqual([
-      "sso.example.test/gw/xeai/sso/salt",
-      "sso.example.test/gw/xeai/sso",
-      "sso.example.test/gw/xeai/sso/salt",
-      "sso.example.test/gw/xeai/sso",
+      "sso.example.test/prefix/xeai/sso/salt",
+      "sso.example.test/prefix/xeai/sso",
+      "sso.example.test/prefix/xeai/sso/salt",
+      "sso.example.test/prefix/xeai/sso",
     ]);
+  });
+
+  it("without an auth base URL, exchanges where xeai sits at the origin of the base URL", async () => {
+    const seen: string[] = [];
+    const auth = WorkerAuth.persistentToken("pt-1", "device-1", new MemoryCredentialStore(), {
+      fetch: fakeFetch((url) => {
+        seen.push(url.pathname);
+        if (url.pathname.endsWith("/salt")) {
+          return json(200, { code: 0, data: { ticket: "t", value: "salt" } });
+        }
+        return json(200, { code: 0, data: { access_token: "jwt-1" } });
+      }),
+    });
+
+    await auth.authenticate("https://business.example.test/taiyi/composer");
+    expect(auth.accessToken()).toBe("jwt-1");
+    expect(seen).toEqual(["/xeai/sso/salt", "/xeai/sso"]);
   });
 });
 

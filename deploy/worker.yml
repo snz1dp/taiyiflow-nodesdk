@@ -1,6 +1,8 @@
 base-url: http://taiyiflow-platform:8080
-# SSO exchange base for persistent tokens (salt + exchange + 401 refresh). Leave unset to use base-url.
-# auth-base-url: https://gateway.example.com
+# SSO exchange base for persistent tokens (salt + exchange + 401 refresh): the xeai service's own
+# URL, ending with /xeai. The SDK appends only /sso, /sso/salt and /logged/persistent_token under it,
+# so xeai can be mounted under any parent path. Leave unset to use <origin of base-url>/xeai.
+# auth-base-url: https://gateway.example.com/xeai
 # Gateway login-page path fragments for the REST login-redirect check (default: /login).
 # login-path-patterns:
 #   - /sso/auth

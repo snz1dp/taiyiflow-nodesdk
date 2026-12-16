@@ -455,7 +455,7 @@ for await (const event of session.chat("把结果写入 notes.md")) {
 - 前两种情况下 SDK 会清空本地加密凭证存储（`auth.credential-file`），需要重新获取 `persistentToken` 并更新环境变量后重启。注意 `persistentToken` 是一次性轮换的：如果新令牌已经写入凭证文件而旧的环境变量被再次使用，同样会被拒绝。
 - 先核对 `auth.device-id`（未配置时为顶层 `device-id`）是否等于该 `persistentToken` **签发时绑定**的 `device_id`。换牌签名由 `device_id` 与盐值计算，令牌正确但设备 ID 不一致时换牌同样被拒绝；此时更换令牌无效，应改回签发时的设备 ID，或用当前设备 ID 重新签发令牌。
 - 后两种情况本地凭证保留，恢复网络或网关后重启即可。换牌接口的登录页判定只识别 `/login` 路径。
-- 换牌接口位于网关根路径（`/xeai/sso/salt`、`/xeai/sso`），网关与业务通道地址不同时通过 `auth-base-url` 指定换牌基址。
+- 换牌接口位于身份服务的 `/xeai` 下（`/xeai/sso/salt`、`/xeai/sso`）。`auth-base-url` 须写到 `/xeai`（如 `https://gateway.example.com/xeai`），SDK 只在其后拼接 `/sso/salt` 等路径，`/xeai` 挂在任意上级目录均可；未配置时使用 `base-url` 源站下的 `/xeai`。
 
 Worker 运行期间 REST 调用遇到 401 时，`persistent_token`、`sso_ticket` 形态会自动换牌一次并重试；`api_key` / `jwt` 形态不支持换牌，401 直接失败。
 

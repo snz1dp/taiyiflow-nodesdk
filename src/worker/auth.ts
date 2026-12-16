@@ -280,8 +280,10 @@ export class PersistentWorkerAuth extends WorkerAuth {
   }
 
   protected async authenticateToken(baseUrl: string, authBaseUrl?: string): Promise<void> {
-    // The SSO exchange lives at the gateway root, not under the business channel.
-    this.baseUrl = (authBaseUrl ?? baseUrl).replace(/\/+$/, "");
+    // authBaseUrl is the xeai service's own URL (it ends with /xeai): the exchange appends only
+    // the routes under it, so xeai can be mounted under any parent path. Unset means xeai sits at
+    // the origin of baseUrl.
+    this.baseUrl = (authBaseUrl ?? `${new URL(baseUrl).origin}/xeai`).replace(/\/+$/, "");
     await this.exchange();
   }
 
@@ -304,13 +306,13 @@ export class PersistentWorkerAuth extends WorkerAuth {
     }
     try {
       const salt = await this.json(
-        `${this.baseUrl}/xeai/sso/salt?${new URLSearchParams({ persistent_token: token })}`,
+        `${this.baseUrl}/sso/salt?${new URLSearchParams({ persistent_token: token })}`,
         { method: "GET" },
       );
       const signature = createHash("sha256")
         .update(deviceId + requiredText(salt, "value"))
         .digest("base64");
-      const tokenData = await this.json(`${this.baseUrl}/xeai/sso`, {
+      const tokenData = await this.json(`${this.baseUrl}/sso`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
@@ -358,13 +360,13 @@ export class PersistentWorkerAuth extends WorkerAuth {
   private async bootstrap(deviceId: string): Promise<void> {
     const form = { "Content-Type": "application/x-www-form-urlencoded" };
     try {
-      const session = await this.json(`${this.baseUrl}/xeai/sso`, {
+      const session = await this.json(`${this.baseUrl}/sso`, {
         method: "POST",
         headers: form,
         body: new URLSearchParams({ websso_token: this.bootstrapTicket ?? "" }).toString(),
       });
       const sessionToken = requiredText(session, "access_token");
-      const issued = await this.json(`${this.baseUrl}/xeai/logged/persistent_token`, {
+      const issued = await this.json(`${this.baseUrl}/logged/persistent_token`, {
         method: "POST",
         headers: { ...form, Authorization: `Bearer ${sessionToken}` },
         body: new URLSearchParams({ device_id: deviceId }).toString(),

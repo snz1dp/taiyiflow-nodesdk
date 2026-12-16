@@ -108,7 +108,8 @@ export interface WorkerSettings {
  * Workers join as an agentbot, which the platform admits only with a `tyac-` credential over a direct
  * connection: the gateway answers 401 to that credential. `TAIYIFLOW_IT_WORKER_BASE_URL` and
  * `TAIYIFLOW_IT_WORKER_CREDENTIAL` hold the pair; without them the account settings are used.
- * `TAIYIFLOW_IT_AUTH_BASE_URL` is the gateway root where a persistent token is exchanged.
+ * `TAIYIFLOW_IT_AUTH_BASE_URL` is the xeai service's own URL (ending with /xeai) where a persistent
+ * token is exchanged.
  */
 export function workerSettings(): WorkerSettings {
   return {
