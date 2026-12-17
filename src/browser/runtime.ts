@@ -170,6 +170,7 @@ export class BrowserRuntime {
   private browser: Browser | undefined;
   private closed = false;
   private nextConnectionAttempt = 0;
+  private lastConnectionError: string | undefined;
   private configSsoLoginUrl: string | undefined;
   private configSsoLoginUrlResolved = false;
   private configSsoLoginUrlRetryAt = 0;
@@ -930,7 +931,9 @@ export class BrowserRuntime {
     }
     const now = Date.now();
     if (now < this.nextConnectionAttempt) {
-      throw new Error("Browser connection backoff is active");
+      const retryIn = Math.ceil((this.nextConnectionAttempt - now) / 1000);
+      const last = this.lastConnectionError ? `; last failure: ${this.lastConnectionError}` : "";
+      throw new Error(`Browser connection backoff is active, retry in about ${retryIn}s${last}`);
     }
     let connected: Browser;
     try {
@@ -950,16 +953,15 @@ export class BrowserRuntime {
             });
     } catch (error) {
       this.nextConnectionAttempt = now + CONNECTION_BACKOFF_MS;
+      this.lastConnectionError = this.failureReason(error);
       if (error instanceof BrowserDriverUnavailable) {
         throw error;
       }
       const remote = this.settings.mode === BrowserMode.REMOTE_CDP;
-      throw new Error(
-        remote
-          ? `Unable to connect to remote Chromium at ${this.settings.redactedRemoteHost()}`
-          : "Unable to start fixed local Chromium",
-        { cause: error },
-      );
+      const summary = remote
+        ? `Unable to connect to remote Chromium at ${this.settings.redactedRemoteHost()}`
+        : "Unable to start fixed local Chromium";
+      throw new Error(`${summary}: ${this.lastConnectionError}`, { cause: error });
     }
     this.browser = connected;
     connected.on("disconnected", () => {
@@ -967,11 +969,13 @@ export class BrowserRuntime {
         return;
       }
       this.nextConnectionAttempt = Date.now() + CONNECTION_BACKOFF_MS;
+      this.lastConnectionError = "browser disconnected";
       for (const session of this.sessions.values()) {
         session.valid = false;
       }
     });
     this.nextConnectionAttempt = 0;
+    this.lastConnectionError = undefined;
   }
 
   private async createTab(session: SessionPages): Promise<Tab> {
@@ -1078,6 +1082,12 @@ export class BrowserRuntime {
       throw new RangeError("Browser tools require trusted flow_id and session_id");
     }
     return `${context.flowId}\0${context.sessionId}`;
+  }
+
+  private failureReason(error: unknown): string {
+    // Playwright reports launch failures as a multi-line call log; the first line names the cause.
+    const line = this.safeError(error).split("\n").find((candidate) => candidate.trim());
+    return limit(line?.trim() ?? "unknown error", 300);
   }
 
   private safeError(error: unknown): string {

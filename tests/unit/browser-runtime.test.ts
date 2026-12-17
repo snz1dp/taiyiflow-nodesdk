@@ -213,11 +213,12 @@ describe("BrowserRuntime sessions", () => {
     runtime.register(plugins);
     const failed = await execute(plugins, "tabs_create");
     expect(failed.success).toBe(false);
-    expect(failed.error).toBe("Unable to connect to remote Chromium at wss://user-host");
+    expect(failed.error).toMatch(/^Unable to connect to remote Chromium at wss\S*user-host: /);
     expect(failed.error).not.toMatch(/top-secret|Bearer private/);
     driver.failure = undefined;
     const backed = await execute(plugins, "tabs_create");
-    expect(backed.error).toBe("Browser connection backoff is active");
+    expect(backed.error).toMatch(/^Browser connection backoff is active, retry in about \d+s; last failure: /);
+    expect(backed.error).not.toMatch(/top-secret|Bearer private/);
   });
 
   it("invalidates every session when the browser disconnects", async () => {
@@ -231,7 +232,9 @@ describe("BrowserRuntime sessions", () => {
     expect(after.result).toEqual({ tabs: [], browser_type: "chromium", mode: "headless" });
     expect(browser.contexts[0]?.closed).toBe(true);
     const recreated = await execute(plugins, "tabs_create");
-    expect(recreated.error).toBe("Browser connection backoff is active");
+    expect(recreated.error).toMatch(
+      /^Browser connection backoff is active, retry in about \d+s; last failure: browser disconnected$/,
+    );
   });
 
   it("enforces the per-session page limit", async () => {
