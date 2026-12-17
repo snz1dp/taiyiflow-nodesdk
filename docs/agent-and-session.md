@@ -203,6 +203,7 @@ const agent = new TaiyiAgent({
 - `retry()`、`repeat()` 与执行丢失后的安全 restart 复用首轮请求的选项快照，之后修改默认值不会导致重发漂移；`attach()`/`resume()` 不重发请求选项。
 - `autoLoopEnabled: true` 且未显式指定 `autoLoopMaxRounds` 时，首帧装配回落服务端 `/api/v1/config` 的 `agent_auto_loop_max_rounds`；配置不可用时保持未指定，不阻断对话。
 - SDK 不自动加载项目指令文件；需要时在请求对象的 `clientInstructions` 字段中直接给出，该字段会随选项快照被 retry/repeat 复用。
+- 每次新发起对话时，SDK 以 `tweaks.taiyiflow_environment` 随首帧发送「客户端环境」（操作系统、CPU 架构、会话工作目录、`执行目标: client`，以及进程内探测一次的 PATH 上的 node、python3、rg、uv 版本），格式与桌面端一致；`clientKind` 选项（`assistant` / `agentbot` / `text`）给出时追加 `客户端类型` 一行，后台 Worker 按凭证形态自动传入（主体凭证为 `assistant`，人类账号为 `text`，其余为 `agentbot`，可用 `collaboration_client_type` 覆盖）。调用方自带的同名键会被覆盖，`attach`/`resume` 不发送。
 
 #### flowAdapter 请求定制
 

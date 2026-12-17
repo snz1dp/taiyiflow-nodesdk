@@ -56,6 +56,14 @@ export {
 } from "./agent.js";
 
 export {
+  CLIENT_KINDS,
+  type ClientKind,
+  ENVIRONMENT_TWEAK_KEY,
+  applyEnvironmentHint,
+  buildEnvironmentHint,
+} from "./environment-hint.js";
+
+export {
   AgentSession,
   SessionEventQueue,
   SessionManager,

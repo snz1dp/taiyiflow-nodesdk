@@ -623,6 +623,7 @@ export class DigitalWorker {
     const skills = this.skillsOptions();
     const agent = new TaiyiAgent({
       ...this.agentOptions,
+      clientKind: this.resolveCollaborationClientType(),
       baseUrl: this.baseUrl,
       // An empty id is the handler's "resolve the platform default lazily" request.
       flowId: flowId || undefined,

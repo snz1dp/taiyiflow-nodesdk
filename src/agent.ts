@@ -17,6 +17,7 @@ import {
   type ToolExecutionHook,
 } from "./hooks.js";
 import { ToolCall } from "./models/tool.js";
+import { applyEnvironmentHint, CLIENT_KINDS, type ClientKind } from "./environment-hint.js";
 import { registerBuiltinPlugins } from "./plugins/builtin.js";
 import { SkillManager } from "./skills/manager.js";
 import { SkillQuery, SkillSelection, validateSkillPackagePayloads } from "./skills/models.js";
@@ -123,6 +124,8 @@ export interface AgentOptions {
   readonly clientId?: string;
   readonly deviceId?: string;
   readonly clientType?: ClientType;
+  /** Collaboration client kind reported in the environment hint; a worker passes its resolved type. */
+  readonly clientKind?: ClientKind;
   readonly requestDefaults?: RequestDefaultsInput;
   /** Customizes every new-start request; attach/resume never invoke it. */
   readonly flowAdapter?: (request: ChatRequest) => ChatRequest | undefined;
@@ -227,6 +230,10 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
   if (!(CLIENT_TYPES as readonly string[]).includes(clientType)) {
     throw new ConfigurationError("Unsupported clientType");
   }
+  const clientKind = options.clientKind;
+  if (clientKind !== undefined && !(CLIENT_KINDS as readonly string[]).includes(clientKind)) {
+    throw new ConfigurationError("Unsupported clientKind");
+  }
   const maxSessions = options.maxSessions ?? AGENT_DEFAULTS.maxSessions;
   if (maxSessions <= 0) {
     throw new ConfigurationError("maxSessions must be positive");
@@ -298,6 +305,7 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
     permissionPolicy: options.permissionPolicy ?? AGENT_DEFAULTS.permissionPolicy,
     permissionTimeoutMs: options.permissionTimeoutMs ?? AGENT_DEFAULTS.permissionTimeoutMs,
     clientType,
+    clientKind,
     enableBuiltinTools: options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
     enableMediaTools:
       options.enableMediaTools ?? options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
@@ -848,6 +856,7 @@ export class TaiyiAgent {
       Array.isArray(request.clientSkillPackages) ? request.clientSkillPackages : [],
     );
     context.requestedSkillNames = [...(request.requestedSkillNames ?? [])];
+    await applyEnvironmentHint(request, this.workspaceFor(flowId, session.sessionId), this.options.clientKind);
     context.lastRequest = structuredClone(request);
   }
 
