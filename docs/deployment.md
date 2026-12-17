@@ -163,16 +163,20 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 | -------------------- | ---------------------------------------------------- | ------------------------------------------------------ |
 | `BASE_IMAGE`         | `docker.m.daocloud.io/library/node:22-bookworm-slim` | 基础镜像；境外可改为 `node:22-bookworm-slim`           |
 | `NPM_REGISTRY`       | `https://registry.npmmirror.com/`                    | npm 安装依赖的仓库；境外可改为 `https://registry.npmjs.org/` |
-| `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | 安装 Chromium 变体时 apt 换源用的主机名；境外可改为 `deb.debian.org` |
+| `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` | pip 安装 `uv` 的包索引；境外可改为 `https://pypi.org/simple` |
+| `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | apt 换源用的主机名；境外可改为 `deb.debian.org` |
+| `INSTALL_CHROMIUM` | `true` | 设为 `false` 时不安装 `playwright-core` 与 Chromium（见下文） |
 | `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.npmmirror.com/binaries/playwright` | Chromium 下载源；境外可改为 `https://playwright.azureedge.net` |
 
-默认构建参数 `INSTALL_CHROMIUM=false`，镜像**不包含** `playwright-core` 与 Chromium，体积更小。需要无头浏览器（`tools.browser.mode: headless`）时，构建时显式安装（与 Java SDK 一致）：
+镜像默认自带与桌面端一致的常用工具：`git`、`node` 22、`python` 3、`rg`、`uv`（含 `uvx`），后台助理在容器里可以直接使用。默认构建参数 `INSTALL_CHROMIUM=true`，镜像同时自带 `playwright-core` 与 Chromium（与 Java、Python SDK 一致），`tools.browser.mode: headless` 开箱可用。
+
+不需要浏览器时，构建时显式去掉以缩小镜像：
 
 ```bash
-docker build --build-arg INSTALL_CHROMIUM=true -t taiyiflow-worker:chromium .
+docker build --build-arg INSTALL_CHROMIUM=false -t taiyiflow-worker:slim .
 ```
 
-该变体会安装 `playwright-core` 和它配套的 Chromium，版本与 Java SDK 的 Playwright 1.49.0 匹配。浏览器固定安装在 `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`，运行期不会联网下载。也可以自行扩展镜像安装 `playwright-core` 与 Chromium 运行依赖，或使用 `remote_cdp` 模式连接外部浏览器（见[浏览器工具](browser.md)）。
+默认构建会安装 `playwright-core` 和它配套的 Chromium，版本与 Java SDK 的 Playwright 1.49.0 匹配。浏览器固定安装在 `PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`，运行期不会联网下载。也可以自行扩展镜像安装 `playwright-core` 与 Chromium 运行依赖，或使用 `remote_cdp` 模式连接外部浏览器（见[浏览器工具](browser.md)）。
 
 ## 健康检查
 

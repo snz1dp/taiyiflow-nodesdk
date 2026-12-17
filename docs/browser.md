@@ -241,7 +241,7 @@ const settings = new BrowserSettings({
 - **把 `actionTimeoutMs` 当作页面加载超时单独调大。** 它同时是单次操作上限、页面默认操作超时与 CDP 连接超时；调大会延长所有失败场景的等待时间，上限 120 秒。
 - **复用上一次的 `element_ref_id`。** 页面变化后引用失效，需要重新调用 `get_element_ref`。
 - **按对象读取 `navigate`、`tabs_create`、`click` 的结果。** 命中登录页时结果是字符串，应先判断类型。
-- **在容器里使用默认镜像跑浏览器。** 仓库的 Worker 镜像默认不包含 `playwright-core` 与 Chromium；需要浏览器时加 `--build-arg INSTALL_CHROMIUM=true` 重新构建（见[部署](deployment.md)），或自行扩展镜像，或使用 `remote_cdp`。
+- **镜像没有浏览器。** 仓库的 Worker 镜像默认自带 `playwright-core` 与 Chromium；用 `--build-arg INSTALL_CHROMIUM=false` 构建的镜像不包含它们，此时去掉该参数重新构建（见[部署](deployment.md)），或使用 `remote_cdp`。
 - **只安装 `playwright-core` 而没有浏览器二进制。** `playwright-core` 不下载浏览器，headless 模式需要另行准备 Chromium 并通过 `executablePath` 指定。
 
 真实 Chromium、远程 CDP 服务与真实登录流程下的表现需要在目标环境验证，见[质量验证与验收](verification.md)。

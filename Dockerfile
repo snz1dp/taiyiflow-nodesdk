@@ -2,10 +2,13 @@
 # Digital worker image. Defaults to mirrors reachable from mainland China; override for other
 # networks, for example:
 #   docker build --build-arg BASE_IMAGE=node:22-bookworm-slim \
-#                --build-arg NPM_REGISTRY=https://registry.npmjs.org/ .
-# 无头浏览器需要 --build-arg INSTALL_CHROMIUM=true（与 Java SDK 一致），默认不带。
+#                --build-arg NPM_REGISTRY=https://registry.npmjs.org/ \
+#                --build-arg PIP_INDEX_URL=https://pypi.org/simple .
+# The image ships the same runtime as the desktop app: Chromium, git, node 22, python 3, rg, uv.
+# Pass --build-arg INSTALL_CHROMIUM=false to leave the browser out.
 ARG BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
 ARG NPM_REGISTRY=https://registry.npmmirror.com/
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
 
@@ -25,13 +28,24 @@ RUN npm config set registry "${NPM_REGISTRY}" && npm ci --omit=dev --no-audit --
 
 FROM ${BASE_IMAGE}
 ARG NPM_REGISTRY
+ARG PIP_INDEX_URL
 ARG APT_MIRROR
 ARG PLAYWRIGHT_DOWNLOAD_HOST
-ARG INSTALL_CHROMIUM=false
+ARG INSTALL_CHROMIUM=true
 ENV NODE_ENV=production \
     TAIYIFLOW_WORKER_CONFIG=/config/worker.yml \
     PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
     PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}
+# Same runtime as the desktop app. Debian's pip refuses to touch system packages; the env var
+# lifts that for this single install and is unknown (therefore ignored) by older pip versions.
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" \
+        /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        git python3 python3-pip ripgrep libstdc++6 libatomic1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --no-cache-dir --disable-pip-version-check \
+        -i "${PIP_INDEX_URL}" uv
 RUN groupadd --gid 10001 taiyiflow \
     && useradd --uid 10001 --gid taiyiflow --no-create-home \
        --home-dir /var/lib/taiyiflow/worker --shell /usr/sbin/nologin taiyiflow \
@@ -42,12 +56,10 @@ WORKDIR /app
 COPY --from=deps /deps/node_modules ./node_modules
 COPY --from=build /src/dist/ ./dist/
 COPY package.json ./
-# INSTALL_CHROMIUM=true 时多装 playwright-core 和它配套的 Chromium（系统依赖经 apt 安装），运行期不会联网下载。
+# INSTALL_CHROMIUM=true（默认）时多装 playwright-core 和它配套的 Chromium（系统依赖经 apt 安装），运行期不会联网下载。
 # playwright-core 版本与 Java SDK 的 Playwright 保持一致。
 RUN if [ "$INSTALL_CHROMIUM" = "true" ]; then \
-      sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" \
-          /etc/apt/sources.list.d/debian.sources \
-      && npm install --omit=dev --no-save --no-audit --no-fund --registry="${NPM_REGISTRY}" \
+      npm install --omit=dev --no-save --no-audit --no-fund --registry="${NPM_REGISTRY}" \
           playwright-core@1.49.0 \
       && node node_modules/playwright-core/cli.js install --with-deps chromium \
       && chown -R taiyiflow:taiyiflow /opt/pw-browsers; \
