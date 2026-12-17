@@ -384,6 +384,31 @@ describe("AgentSessionTaskHandler prompt mode", () => {
     expect(result["last_text"]).toBeUndefined();
   });
 
+  it("reports the final AI message as the todo result", async () => {
+    const agent = new FakeAgent();
+    agent.chat = [
+      chunk("让我先检查浏览器状态"),
+      event("message", { split_assistant_message: true }),
+      chunk("截图成功，已发送给您"),
+    ];
+    const todo = TaskDispatch.fromPayload(
+      {
+        task_id: "todo-1",
+        task_kind: "todo",
+        version: 1,
+        flow_id: "flow-1",
+        prompt: "打开 snz1.cn 并截图",
+        request_mode: "agent",
+        source_principal_type: "user",
+        source_principal_id: "user-1",
+      },
+      "task",
+    );
+    const result = await execute(handlerFor(agent), todo);
+    expect(result["text"]).toBe("截图成功，已发送给您");
+    expect(result["last_text"]).toBeUndefined();
+  });
+
   it.each(["ask", "plan"])("routes request_mode %s to the request type", async (mode) => {
     const agent = new FakeAgent();
     await execute(handlerFor(agent), scheduleTask({ request_mode: mode }));

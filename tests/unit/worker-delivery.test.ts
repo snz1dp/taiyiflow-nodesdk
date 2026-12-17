@@ -360,6 +360,10 @@ describe("todo dispatch run options and delivery", () => {
     ).toEqual({});
   });
 
+  it("drops a custom model: a background Worker has no desktop tunnel to route it through", () => {
+    expect(runOptionsWire({ model: " custom:abc123 ", reasoning: true })).toEqual({ reasoning: true });
+  });
+
   it("parses run options flattened onto command_payload only", () => {
     // The backend writes the options as top-level keys of the dispatch, next to its own fields.
     const options = {

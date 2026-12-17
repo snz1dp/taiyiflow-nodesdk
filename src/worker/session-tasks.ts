@@ -38,9 +38,11 @@ export function runOptionsWire(options: Readonly<Record<string, unknown>>): Json
   if (typeof effort === "string" && THINKING_EFFORTS.has(effort.trim())) {
     wire["thinking_effort"] = effort.trim();
   }
-  const model = options["model"];
-  if (typeof model === "string" && model.trim() !== "") {
-    wire["model"] = model.trim();
+  const model = typeof options["model"] === "string" ? options["model"].trim() : "";
+  // A custom model may need the user's desktop tunnel; a background Worker has no client
+  // network, so it keeps the default model instead.
+  if (model !== "" && !model.startsWith("custom:")) {
+    wire["model"] = model;
   }
   const internetSearch = options["internet_search"];
   if (typeof internetSearch === "boolean") {
@@ -256,6 +258,15 @@ export class TextSegments {
     return this.lastVisible;
   }
 
+  /** Text appended after the first `marker` chunks. */
+  since(marker: number): string[] {
+    return this.chunks.slice(marker);
+  }
+
+  get count(): number {
+    return this.chunks.length;
+  }
+
   private commit(): void {
     const text = this.segment.join("");
     if (stripThink(text)) {
@@ -340,7 +351,7 @@ interface SessionExecution {
   lock: Promise<void>;
   resumeTask: BackgroundTask | undefined;
   // Text and protocol error observed on a platform-driven resume stream after restart re-adoption.
-  adoptedText: string[];
+  adoptedSegments: TextSegments;
   adoptedError: string | undefined;
   adoptedWatch: AbortController | undefined;
   // One parked resume waiter per execution; redeliveries while parked are absorbed.
@@ -1057,8 +1068,11 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
     const done = (async () => {
       try {
         for await (const event of abortable(stream, controller.signal)) {
+          if (event.isSplitAssistantMessage) {
+            execution.adoptedSegments.split();
+          }
           if (event.messageText !== undefined) {
-            execution.adoptedText.push(event.messageText);
+            execution.adoptedSegments.add(event.messageText);
           }
           if (event.isError) {
             execution.adoptedError = event.errorMessage || "unknown error";
@@ -1151,10 +1165,14 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
       // A platform-side cancel already reconciles the task.
       if (!TERMINAL_CANCEL_STATES.has(state)) {
         if (state === SessionState.DONE && execution.adoptedError === undefined) {
+          const fullText = stripThink(execution.adoptedSegments.fullText);
           await this.onAdoptedSuccess?.(task, {
             session_id: session.sessionId,
             run_id: session.runContext.runId ?? "",
-            text: stripThink(execution.adoptedText.join("")),
+            text:
+              task.taskKind === "todo"
+                ? stripThink(execution.adoptedSegments.lastText) || fullText
+                : fullText,
           });
         } else {
           await this.onAdoptedFailure?.(
@@ -1397,11 +1415,11 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
         if (execution && session.state === SessionState.DISCONNECTED && !control.cancelRequested) {
           // A dropped connection is not a task failure: the task stays RUNNING until a recovery
           // round resumes the session.
-          const marker = execution.adoptedText.length;
+          const marker = execution.adoptedSegments.count;
           const owner = await this.awaitDisconnectRecovery(control, execution, signal);
           if (owner) {
             await owner.done;
-            for (const text of execution.adoptedText.slice(marker)) {
+            for (const text of execution.adoptedSegments.since(marker)) {
               segments.add(text);
             }
           }
@@ -1420,12 +1438,17 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
             `Agent session ended in state ${session.state}${detail ? `: ${detail}` : ""}`,
           );
         }
+        // A todo result is the final AI message; earlier rounds only narrate tool calls.
+        const fullText = stripThink(segments.fullText);
         const result: JsonObject = {
           session_id: session.sessionId,
           run_id: session.runContext.runId ?? "",
-          text: stripThink(segments.fullText),
-          last_text: segments.lastText,
+          text:
+            task.taskKind === "todo" ? stripThink(segments.lastText) || fullText : fullText,
         };
+        if (task.taskType === "schedule") {
+          result["last_text"] = segments.lastText;
+        }
         if (delivery && deliveryStarted) {
           deliveryStarted = false;
           const files = await delivery.flush(session.sessionId);
@@ -1625,7 +1648,7 @@ function newExecution(agent: ScheduleAgent, sessionId?: string): SessionExecutio
     resumeAck,
     lock: Promise.resolve(),
     resumeTask: undefined,
-    adoptedText: [],
+    adoptedSegments: new TextSegments(),
     adoptedError: undefined,
     adoptedWatch: undefined,
     deferredResume: undefined,
