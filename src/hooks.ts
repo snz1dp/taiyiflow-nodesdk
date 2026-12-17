@@ -95,6 +95,7 @@ export const MUTATING_TOOLS: ReadonlySet<string> = new Set([
 
 /** Read-only whitelist for the READONLY policy; desktop-only tool names are intentionally excluded. */
 export const READONLY_TOOLS: ReadonlySet<string> = new Set([
+  "deliver_file",
   "read_file",
   "glob_files",
   "search_files",

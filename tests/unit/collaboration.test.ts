@@ -294,6 +294,47 @@ describe("CollaborationPlugin handshake", () => {
     expect(instance.isConnected).toBe(false);
   });
 
+  it("refreshes the credential after a 401 handshake before reconnecting", async () => {
+    const target = await platform((request, response) => {
+      if (request.headers.authorization === "Bearer token-2") return false;
+      response.writeHead(401, { "Content-Type": "text/plain" });
+      response.end("refused");
+      return true;
+    });
+    let token = "token-1";
+    let refreshes = 0;
+    const instance = plugin(target.server.url, {
+      apiKey: undefined,
+      accessToken: () => token,
+      onUnauthorized: async () => {
+        refreshes += 1;
+        token = "token-2";
+      },
+    });
+
+    await instance.start();
+    await until(() => target.sockets.length >= 1);
+
+    expect(refreshes).toBe(1);
+    expect(target.auths).toEqual(["Bearer token-2"]);
+  });
+
+  it("keeps retrying a 401 handshake when no refresh hook is configured", async () => {
+    const target = await platform((_request, response) => {
+      response.writeHead(401, { "Content-Type": "text/plain" });
+      response.end("refused");
+      return true;
+    });
+    const instance = plugin(target.server.url, { apiKey: "token-1" });
+
+    await instance.start();
+    await until(() => instance.lastConnectionError !== undefined);
+    await settle();
+
+    expect(instance.lastConnectionError).toBe("TransportError (HTTP 401)");
+    expect(instance.isConnected).toBe(false);
+  });
+
   it("stops reconnecting after a license terminal limit refusal", async () => {
     const target = await platform();
     const instance = await started(target);

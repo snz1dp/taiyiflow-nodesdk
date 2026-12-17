@@ -11,9 +11,11 @@ import type { AgentSession, CreateSessionOptions, SessionStream } from "../sessi
 import { ToolCall, type WaitingToolCall } from "../models/tool.js";
 import type { ResumableCheckpoint } from "../models/run.js";
 import type { ToolDispatcher } from "../tools/dispatch.js";
-import type { ToolExecutionContext } from "../plugins/manager.js";
+import type { ToolExecutionContext, PluginManager } from "../plugins/manager.js";
+import { DELIVER_PROMPT_HINT, type FileDelivery } from "../plugins/delivery.js";
 import type { SubtaskMcpResolver } from "./subtasks.js";
 import { SubtaskCapabilitySnapshot } from "./subtasks.js";
+import type { PlatformMcpConnector } from "./platform-mcp.js";
 import type { TaskControl, WorkerTaskHandler } from "./tasks.js";
 import { TaskCancelledError, TaskDetachedError, TaskTimeoutError } from "./tasks.js";
 import { TaskDispatch } from "../collaboration/models.js";
@@ -22,6 +24,40 @@ import type { InMemoryReportOutbox } from "../tools/outbox.js";
 import { OutboxType } from "../tools/outbox.js";
 
 export const SCHEDULE_DEFAULT_TIMEOUT_SECONDS = 300;
+
+const THINKING_EFFORTS: ReadonlySet<string> = new Set(["low", "medium", "high"]);
+
+/** Wire fields of the dispatch run options; absent or invalid keys are dropped. */
+export function runOptionsWire(options: Readonly<Record<string, unknown>>): JsonObject {
+  const wire: JsonObject = {};
+  const reasoning = options["reasoning"];
+  if (typeof reasoning === "boolean") {
+    wire["reasoning"] = reasoning;
+  }
+  const effort = options["thinking_effort"];
+  if (typeof effort === "string" && THINKING_EFFORTS.has(effort.trim())) {
+    wire["thinking_effort"] = effort.trim();
+  }
+  const model = options["model"];
+  if (typeof model === "string" && model.trim() !== "") {
+    wire["model"] = model.trim();
+  }
+  const internetSearch = options["internet_search"];
+  if (typeof internetSearch === "boolean") {
+    wire["internet_search"] = internetSearch;
+  }
+  for (const key of ["knowledge_scopes", "knowledge_docs"]) {
+    const values = options[key];
+    if (
+      Array.isArray(values) &&
+      values.length > 0 &&
+      values.every((item) => typeof item === "string" && item.trim() !== "")
+    ) {
+      wire[key] = [...values];
+    }
+  }
+  return wire;
+}
 
 /** Wait before each disconnect-recovery round; the last rounds all wait the maximum delay. */
 export const SCHEDULE_RECOVERY_DELAYS_MS: readonly number[] = [
@@ -229,8 +265,19 @@ export class TextSegments {
 }
 
 /** The agent surface a worker task needs; `TaiyiAgent` satisfies it. */
+export interface McpBoundAgent {
+  readonly plugins: PluginManager;
+  clientToolGroups: Readonly<Record<string, readonly unknown[]>>;
+}
+
 export interface ScheduleAgent {
   readonly workspace: string;
+  /** Per-session workspace directory; the task's working directory for relative paths. */
+  workspaceFor?(flowId: string, sessionId: string): string;
+  /** Worker-only task output delivery ledger (deliver_file). */
+  readonly fileDelivery?: FileDelivery;
+  /** Worker-only platform MCP connector; connects a flow's via-client servers. */
+  readonly platformMcp?: PlatformMcpConnector;
   readonly toolHooks: readonly ToolExecutionHook[];
   readonly permissionHooks: readonly PermissionHook[];
   readonly schedules: ScheduleClient;
@@ -363,6 +410,20 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
       this.agents.set(flowId, agent);
     }
     return agent;
+  }
+
+  /** D9: the Worker connects the platform's via-client MCP servers itself; a failure never blocks. */
+  private async connectPlatformMcp(agent: ScheduleAgent, flowId: string): Promise<void> {
+    const connector = agent.platformMcp;
+    if (!connector) {
+      return;
+    }
+    try {
+      const bound = agent as unknown as McpBoundAgent;
+      bound.clientToolGroups = await connector.connect(flowId, bound.plugins);
+    } catch (error) {
+      this.logger.warn(`Platform MCP assembly skipped: ${redact(error)}`);
+    }
   }
 
   async execute(task: TaskDispatch, _progress: unknown, signal: AbortSignal): Promise<JsonObject> {
@@ -860,12 +921,17 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
         actorPrincipalId = actor;
       }
     }
+    const hint =
+      this.agentFor(task.flowId).fileDelivery !== undefined
+        ? `${task.inputValue}\n\n${DELIVER_PROMPT_HINT}`
+        : task.inputValue;
     return ChatRequest.fromWire({
-      input_value: task.inputValue,
+      input_value: hint,
       ...(task.files ? { files: [...task.files] } : {}),
       ...(mode ? { request_type: mode } : {}),
       ...(task.childRunId ? { run_id: task.childRunId } : {}),
       ...(actorPrincipalId ? { actor_principal_id: actorPrincipalId } : {}),
+      ...runOptionsWire(task.runOptions),
     });
   }
 
@@ -1258,13 +1324,25 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
     const segments = new TextSegments();
     let stream: SessionStream | undefined;
     let waitingNotified = false;
+    const agent = this.agentFor(task.flowId);
+    const delivery = task.taskKind === "todo" ? agent.fileDelivery : undefined;
+    let deliveryStarted = false;
     try {
       // Registration replays a pending cancel; re-check so a cancel during preparation is never lost.
       if (control.cancelRequested || signal.aborted) {
         throw new TaskCancelledError();
       }
+      await this.connectPlatformMcp(agent, task.flowId);
       stream = session.chat(request);
       for (;;) {
+        if (delivery && !deliveryStarted && session.sessionId) {
+          deliveryStarted = true;
+          delivery.begin(
+            session.sessionId,
+            task.flowId,
+            agent.workspaceFor?.(task.flowId, session.sessionId) ?? agent.workspace,
+          );
+        }
         if (control.cancelRequested) {
           if (ACTIVE_STATES.has(session.state)) {
             try {
@@ -1342,14 +1420,25 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
             `Agent session ended in state ${session.state}${detail ? `: ${detail}` : ""}`,
           );
         }
-        return {
+        const result: JsonObject = {
           session_id: session.sessionId,
           run_id: session.runContext.runId ?? "",
           text: stripThink(segments.fullText),
           last_text: segments.lastText,
         };
+        if (delivery && deliveryStarted) {
+          deliveryStarted = false;
+          const files = await delivery.flush(session.sessionId);
+          if (files.length > 0) {
+            result["files"] = files;
+          }
+        }
+        return result;
       }
     } finally {
+      if (delivery && deliveryStarted) {
+        delivery.discard(session.sessionId);
+      }
       control.invalidate();
       if (stream && !control.detached) {
         await stream.close();

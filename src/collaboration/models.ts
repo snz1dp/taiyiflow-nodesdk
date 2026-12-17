@@ -25,6 +25,8 @@ export class TaskDispatch {
     // A principal id only for source_principal_type=agent; the user form carries a raw userid.
     readonly sourcePrincipalId: string,
     readonly files: readonly string[] | undefined,
+    /** Dispatch run options (reasoning, thinking_effort, model, internet_search, knowledge scopes/docs). */
+    readonly runOptions: Readonly<Record<string, unknown>>,
   ) {}
 
   static fromPayload(payload: Payload, taskType: string): TaskDispatch {
@@ -59,6 +61,7 @@ export class TaskDispatch {
       text(payload, "source_principal_type"),
       text(payload, "source_principal_id"),
       files(command["files"]),
+      runOptions(commandValue),
     );
   }
 
@@ -179,4 +182,30 @@ function files(value: unknown): readonly string[] | undefined {
     typeof item === "string" && item.trim() !== "" ? [item.trim()] : [],
   );
   return names.length > 0 ? names : undefined;
+}
+
+const RUN_OPTION_FLAGS = new Set(["reasoning", "internet_search"]);
+const RUN_OPTION_TEXTS = new Set(["thinking_effort", "model"]);
+const RUN_OPTION_LISTS = new Set(["knowledge_scopes", "knowledge_docs"]);
+
+function runOptions(value: unknown): Readonly<Record<string, unknown>> {
+  const options: Record<string, unknown> = {};
+  if (!isRecord(value)) {
+    return options;
+  }
+  for (const [key, item] of Object.entries(value)) {
+    if (RUN_OPTION_FLAGS.has(key) && typeof item === "boolean") {
+      options[key] = item;
+    } else if (RUN_OPTION_TEXTS.has(key) && typeof item === "string" && item.trim() !== "") {
+      options[key] = item;
+    } else if (
+      RUN_OPTION_LISTS.has(key) &&
+      Array.isArray(item) &&
+      item.length > 0 &&
+      item.every((entry) => typeof entry === "string" && entry.trim() !== "")
+    ) {
+      options[key] = [...item];
+    }
+  }
+  return options;
 }

@@ -41,6 +41,8 @@ import { reconcileOutboxDeadLetters } from "../tools/reconciler.js";
 import type { JsonObject, JsonValue } from "../transport/json.js";
 import { PermissionPolicy } from "../hooks.js";
 import { PermissionGate } from "../security/gate.js";
+import { FileDelivery } from "../plugins/delivery.js";
+import { PlatformMcpConnector } from "./platform-mcp.js";
 import { SkillManager } from "../skills/manager.js";
 import {
   BundledSkillProvider,
@@ -52,7 +54,12 @@ import { SkillSupplyPolicy } from "../skills/models.js";
 import type { SkillProvider } from "../skills/providers.js";
 import { SkillSource } from "../skills/constants.js";
 import { PermissionSettings, type PermissionSettingsInit } from "../security/permission.js";
-import { WorkerApprovalHook, type ApprovalAudit, type DecisionEvaluator, DesktopApprovalForwarder } from "./approvals.js";
+import {
+  WorkerApprovalHook,
+  type ApprovalAudit,
+  type DecisionEvaluator,
+  DesktopApprovalForwarder,
+} from "./approvals.js";
 import { WorkerAuth } from "./auth.js";
 import { WorkerEvent, WorkerEventKind } from "./events.js";
 import {
@@ -148,6 +155,8 @@ export interface DigitalWorkerInit {
   readonly subtaskMaxParallelism?: number;
   readonly subtaskTimeoutMs?: number;
   readonly skills?: WorkerSkillsOptions;
+  /** Connects the platform's via-client MCP servers in every worker agent when enabled. */
+  readonly mcp?: WorkerMcpOptions;
   readonly authBaseUrl?: string;
   readonly loginPathPatterns?: readonly string[];
   readonly collaborationClientType?: CollaborationClientType;
@@ -175,6 +184,12 @@ const DEFAULT_SUBTASK_MAX_PARALLELISM = 4;
 const DEFAULT_SUBTASK_TIMEOUT_MS = 3_600_000;
 
 /** Client skill sources for worker sessions; directories are read, never written, while supplying. */
+export interface WorkerMcpOptions {
+  /** Stdio launch commands the Worker may start; other stdio servers are skipped. */
+  readonly allowedCommands?: readonly string[];
+  readonly requestTimeoutMs?: number;
+}
+
 export interface WorkerSkillsOptions {
   readonly workspaceDir?: string;
   readonly userDir?: string;
@@ -441,6 +456,7 @@ export class DigitalWorker {
     readonly timeoutMs: number;
   };
   private readonly skills: WorkerSkillsOptions | undefined;
+  private readonly mcp: WorkerMcpOptions | undefined;
   private started = false;
   private closed = false;
   private ready:
@@ -489,6 +505,7 @@ export class DigitalWorker {
     this.collaborationClientType = init.collaborationClientType ?? "";
     this.configuredPrincipalId = init.principalId?.trim() ?? "";
     this.skills = init.skills;
+    this.mcp = init.mcp;
     this.subtaskLimits = {
       maxTasks: init.subtaskMaxTasks ?? DEFAULT_SUBTASK_MAX_TASKS,
       maxParallelism: init.subtaskMaxParallelism ?? DEFAULT_SUBTASK_MAX_PARALLELISM,
@@ -549,17 +566,14 @@ export class DigitalWorker {
       {
         approvalHandler: init.approvalHandler,
         approvalAudit: init.approvalAudit,
-        approvalForwarder: new DesktopApprovalForwarder(
-          async () => {
-            try {
-              return (await new ConfigClient(this.rest).getServiceConfig()).supportSuspend;
-            } catch (error) {
-              this.logger.warn("Unable to load /api/v1/config", { error: redact(error) });
-              return false;
-            }
-          },
-          new SuspendedToolCallClient(this.rest),
-        ),
+        approvalForwarder: new DesktopApprovalForwarder(async () => {
+          try {
+            return (await new ConfigClient(this.rest).getServiceConfig()).supportSuspend;
+          } catch (error) {
+            this.logger.warn("Unable to load /api/v1/config", { error: redact(error) });
+            return false;
+          }
+        }, new SuspendedToolCallClient(this.rest)),
       },
     );
     this.agentOptions = {
@@ -643,6 +657,23 @@ export class DigitalWorker {
       flowId: flowId || undefined,
       ...skills,
     });
+    // Task output files (dispatch deliverables): the ledger observes file-writing tool
+    // results and the deliver_file tool uploads on demand.
+    const delivery = new FileDelivery(
+      async (taskFlowId, sessionId, file) => this.uploadArtifact(taskFlowId, sessionId, file),
+      this.logger,
+    );
+    delivery.register(agent.plugins);
+    agent.onToolExecution(delivery);
+    agent.fileDelivery = delivery;
+    if (this.mcp) {
+      agent.platformMcp = new PlatformMcpConnector(agent.mcpServers, {
+        workspace: this.workspace,
+        allowedCommands: this.mcp.allowedCommands,
+        requestTimeoutMs: this.mcp.requestTimeoutMs,
+        logger: this.logger,
+      });
+    }
     if (this.subtaskQuota === 0) {
       this.logger.info("run_subtask supply disabled by server quota (max_parallelism_subtask=0)");
       return agent;
@@ -826,6 +857,11 @@ export class DigitalWorker {
         credentialHeaders: this.credentialHeaders,
         connectTimeoutMs: this.connectTimeoutMs,
         clientType,
+        onUnauthorized: this.auth.supportsRefresh
+          ? async () => {
+              await this.auth.refreshAfterUnauthorized(this.observedAuthGeneration);
+            }
+          : undefined,
         logger: this.logger,
       }));
       collaboration

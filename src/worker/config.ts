@@ -197,6 +197,14 @@ export class WorkerBrowserConfig {
   }
 }
 
+/** The `mcp` section: platform via-client MCP servers the Worker connects itself. */
+export interface WorkerMcpConfig {
+  readonly enabled: boolean;
+  /** Stdio launch commands the Worker may start; other stdio servers are skipped. */
+  readonly allowedCommands: readonly string[];
+  readonly requestTimeoutMs: number;
+}
+
 export interface WorkerToolsConfig {
   readonly builtinTools: boolean;
   readonly allowedShellCommands: readonly string[];
@@ -471,6 +479,19 @@ function outbox(values: Raw): WorkerOutboxConfig {
   return config;
 }
 
+function mcp(values: Raw): WorkerMcpConfig {
+  const section = mapping(values["mcp"], "mcp");
+  const config: WorkerMcpConfig = {
+    enabled: boolean(section["enabled"], "mcp.enabled", true),
+    allowedCommands: strings(section["allowed_commands"], "mcp.allowed-commands"),
+    requestTimeoutMs: durationMs(section["request_timeout"], "mcp.request-timeout", 30_000),
+  };
+  if (config.requestTimeoutMs <= 0) {
+    throw new ConfigurationError("mcp.request-timeout must be positive");
+  }
+  return config;
+}
+
 function tools(values: Raw): WorkerToolsConfig {
   const section = mapping(values["tools"], "tools");
   const shell = mapping(section["shell"], "tools.shell");
@@ -518,8 +539,8 @@ function tools(values: Raw): WorkerToolsConfig {
     ),
     shellCommandTimeoutMs,
     skills: {
-      enabled: boolean(skills["enabled"], "skills.enabled", false),
-      platformEnabled: boolean(skills["platform_enabled"], "skills.platform-enabled", false),
+      enabled: boolean(skills["enabled"], "skills.enabled", true),
+      platformEnabled: boolean(skills["platform_enabled"], "skills.platform-enabled", true),
       workspaceDir: optionalPath(skills["workspace_dir"]),
       userDir: optionalPath(skills["user_dir"]),
       compatDir: optionalPath(skills["compat_dir"]),
@@ -616,6 +637,7 @@ export class WorkerConfig {
   readonly stateDir: string | undefined;
   readonly outbox: WorkerOutboxConfig;
   readonly tools: WorkerToolsConfig;
+  readonly mcp: WorkerMcpConfig;
 
   private constructor(values: Raw) {
     this.baseUrl = text(values, "base_url").trim();
@@ -702,6 +724,7 @@ export class WorkerConfig {
     this.stateDir = optionalPath(values["state_dir"]);
     this.outbox = outbox(values);
     this.tools = tools(values);
+    this.mcp = mcp(values);
   }
 
   static async load(file: string): Promise<WorkerConfig> {
@@ -1011,6 +1034,14 @@ export function buildWorker(
             platformEnabled: config.tools.skills.platformEnabled,
             toleratePlatformFailure: config.tools.skills.toleratePlatformFailure,
             defaultNames: config.tools.skills.defaultNames,
+          },
+        }
+      : {}),
+    ...(config.mcp.enabled
+      ? {
+          mcp: {
+            allowedCommands: config.mcp.allowedCommands,
+            requestTimeoutMs: config.mcp.requestTimeoutMs,
           },
         }
       : {}),

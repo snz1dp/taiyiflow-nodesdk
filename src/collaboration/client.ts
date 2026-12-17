@@ -47,6 +47,7 @@ export interface CollaborationInit {
   readonly deviceId?: string;
   readonly instanceId?: string;
   readonly credentialHeaders?: Readonly<Record<string, string>>;
+  readonly onUnauthorized?: () => Promise<void>;
   readonly heartbeatIntervalMs?: number;
   readonly inboundSilenceTimeoutMs?: number;
   readonly reconnectDelayMs?: number;
@@ -119,6 +120,7 @@ export class CollaborationPlugin {
   private readonly clientType: CollaborationClientType;
   private readonly deviceName: string;
   private readonly credentialHeaders: Record<string, string>;
+  private readonly onUnauthorized?: () => Promise<void>;
   private readonly heartbeatIntervalMs: number;
   private readonly inboundSilenceTimeoutMs: number;
   private readonly reconnectDelayMs: number;
@@ -223,6 +225,7 @@ export class CollaborationPlugin {
     this.clientType = clientType;
     this.deviceName = deviceName;
     this.credentialHeaders = { ...init.credentialHeaders };
+    this.onUnauthorized = init.onUnauthorized;
     this.heartbeatIntervalMs = heartbeatIntervalMs;
     this.inboundSilenceTimeoutMs = inboundSilenceTimeoutMs;
     this.reconnectDelayMs = reconnectDelayMs;
@@ -671,6 +674,7 @@ export class CollaborationPlugin {
         if (this.runningValue) {
           this.logger.warn("Collaboration connection failed", { error: redact(error) });
           this.lastConnectionErrorValue = connectionErrorSummary(error);
+          await this.refreshRejectedHandshake(error);
         }
       } finally {
         const wasConnected = this.connected;
@@ -690,6 +694,16 @@ export class CollaborationPlugin {
         this.reconnectAttempts += 1;
         await sleep(delay, this.lifetime.signal);
       }
+    }
+  }
+
+  /** A 401 handshake means the token expired; refresh it before the next attempt. */
+  private async refreshRejectedHandshake(error: unknown): Promise<void> {
+    if (this.onUnauthorized === undefined || statusOf(error) !== 401) return;
+    try {
+      await this.onUnauthorized();
+    } catch (refreshError) {
+      this.logger.warn("Collaboration credential refresh failed", { error: redact(refreshError) });
     }
   }
 

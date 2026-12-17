@@ -146,12 +146,13 @@ extensions:
       },
     });
     expect(parsed.tools.skills).toMatchObject({
-      enabled: false,
-      platformEnabled: false,
+      enabled: true,
+      platformEnabled: true,
       defaultNames: [],
       toleratePlatformFailure: true,
       syncMode: SkillSyncMode.DISABLED,
     });
+    expect(parsed.mcp).toEqual({ enabled: true, allowedCommands: [], requestTimeoutMs: 30_000 });
     expect(parsed.request).toEqual({
       inputType: "chat",
       outputType: "chat",
@@ -895,7 +896,7 @@ tools:
     ).toBeUndefined();
   });
 
-  it("wires subtask limits and opt-in skills into the worker", () => {
+  it("wires subtask limits, default-on skills and platform MCP into the worker", () => {
     const created = build(`
 base_url: https://taiyi.test
 workspace: $WORKSPACE
@@ -908,18 +909,25 @@ tools:
     const internals = created as unknown as {
       subtaskLimits: Record<string, number>;
       skills: unknown;
+      mcp: Record<string, unknown> | undefined;
     };
     expect(internals.subtaskLimits).toEqual({ maxTasks: 2, maxParallelism: 1, timeoutMs: 60_000 });
-    expect(internals.skills).toBeUndefined();
+    // Skills and platform MCP assemble by default; nothing is carried in the dispatch.
+    expect(internals.skills).toMatchObject({ platformEnabled: true });
+    expect(internals.mcp).toEqual({ allowedCommands: [], requestTimeoutMs: 30_000 });
     const skilled = build(`
 base_url: https://taiyi.test
 workspace: $WORKSPACE
 tools:
   skills:
-    enabled: true
+    enabled: false
+    platform-enabled: false
     default-names: [skill-a]
-`) as unknown as { skills: Record<string, unknown> };
-    expect(skilled.skills).toMatchObject({ defaultNames: ["skill-a"], platformEnabled: false });
+mcp:
+  enabled: false
+`) as unknown as { skills: unknown; mcp: unknown };
+    expect(skilled.skills).toBeUndefined();
+    expect(skilled.mcp).toBeUndefined();
   });
 
   it("wires the default flow and the SERVER_DEFAULT sentinel into the session handler", () => {

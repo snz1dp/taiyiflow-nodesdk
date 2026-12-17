@@ -29,6 +29,8 @@ import { type BrowserRuntime, registerBrowserTools } from "./browser/runtime.js"
 import { RequestUserActionPlugin, type UserInteractionHandler } from "./plugins/interaction.js";
 import { MediaUnderstandingPlugin } from "./plugins/media.js";
 import { PermissionGate } from "./security/gate.js";
+import type { FileDelivery } from "./plugins/delivery.js";
+import type { PlatformMcpConnector } from "./worker/platform-mcp.js";
 import { PermissionSettings, type PermissionSettingsInit } from "./security/permission.js";
 import { RestClient, type UnauthorizedHandler } from "./transport/rest.js";
 import { ExecutionController } from "./transport/execution.js";
@@ -378,6 +380,12 @@ export class TaiyiAgent {
   readonly sessionHooks: SessionHook[] = [];
   readonly toolHooks: ToolExecutionHook[] = [];
   readonly permissionHooks: PermissionHook[] = [];
+  /** Worker-only: platform MCP tools bound per server name alongside the local group. */
+  clientToolGroups: Readonly<Record<string, readonly unknown[]>> = {};
+  /** Worker-only: task output delivery ledger (deliver_file); undefined outside the Worker. */
+  fileDelivery: FileDelivery | undefined;
+  /** Worker-only: connects the platform's via-client MCP servers for a flow. */
+  platformMcp: PlatformMcpConnector | undefined;
   private readonly flowMetadata = new Map<string, FlowMetadata>();
   private resolvedFlowId: string | undefined;
   private serviceConfig: ServiceConfig | undefined;
@@ -812,13 +820,17 @@ export class TaiyiAgent {
           );
     context.availableTools = structuredClone(supply);
     request.availableTools = supply;
-    if (request.clientMcpServers === undefined && supply.length > 0) {
+    const groups = Object.entries(this.clientToolGroups).filter(([, group]) => group.length > 0);
+    if (request.clientMcpServers === undefined && (supply.length > 0 || groups.length > 0)) {
       const localNames = this.plugins.toolNames;
       const definitions = supply.filter(
         (item): item is { readonly name: string } => toolNameOf(item, localNames) !== undefined,
       );
+      const servers: Record<string, unknown> = Object.fromEntries(
+        groups.map(([name, group]) => [name, structuredClone(group)]),
+      );
       if (definitions.length > 0) {
-        request.clientMcpServers = { local: structuredClone(definitions) };
+        servers["local"] = structuredClone(definitions);
         const defined = new Set(definitions.map((item) => item.name));
         request.availableTools = [
           ...definitions.map((item) =>
@@ -826,6 +838,9 @@ export class TaiyiAgent {
           ),
           ...supply.filter((item) => !defined.has(toolNameOf(item, localNames) ?? "")),
         ];
+      }
+      if (Object.keys(servers).length > 0) {
+        request.clientMcpServers = servers;
       }
     }
     context.clientMcpServers = structuredClone(request.clientMcpServers);
@@ -856,7 +871,11 @@ export class TaiyiAgent {
       Array.isArray(request.clientSkillPackages) ? request.clientSkillPackages : [],
     );
     context.requestedSkillNames = [...(request.requestedSkillNames ?? [])];
-    await applyEnvironmentHint(request, this.workspaceFor(flowId, session.sessionId), this.options.clientKind);
+    await applyEnvironmentHint(
+      request,
+      this.workspaceFor(flowId, session.sessionId),
+      this.options.clientKind,
+    );
     context.lastRequest = structuredClone(request);
   }
 

@@ -60,12 +60,14 @@ tools:
   builtin-tools: false
   allowed-shell-commands: []
   media: false
-  # Client skills supplied to every worker session; directories are read only.
-  # skills:
-  #   enabled: true
-  #   workspace-dir: /var/lib/taiyiflow/skills
-  #   platform-enabled: false
-  #   default-names: []
+  # Server-side skills assemble automatically in every worker session (dispatches carry no skill
+  # information); set enabled/platform-enabled to false to turn them off.
+  skills:
+    enabled: true
+    platform-enabled: true
+    # Optional read-only skill directories and explicit default skill names.
+    # workspace-dir: /var/lib/taiyiflow/skills
+    # default-names: []
   # run_subtask limits; a server quota of max_parallelism_subtask=0 disables the tool.
   subtask:
     max-tasks: 16
@@ -96,6 +98,14 @@ tools:
   #   login-gate-detection: true
   #   login-path-patterns: []
   #   # sso-login-url: https://sso.example.com/login
+# Platform MCP auto-assembly: the Worker replaces the desktop client and connects the flow's
+# enabled via-client MCP servers itself (stdio and streamable HTTP; SSE/other types are skipped).
+mcp:
+  enabled: true
+  # Security allowlist: stdio servers are user-created on the platform, so the Worker only
+  # launches commands named here; every other stdio server is skipped with a log.
+  allowed-commands: []
+  request-timeout: PT30S
 health_check:
   # Port 0 disables the endpoint. Inside a container the default 127.0.0.1 is not
   # reachable through a published port, so bind all interfaces and restrict exposure
