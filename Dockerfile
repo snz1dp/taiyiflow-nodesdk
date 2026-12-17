@@ -6,11 +6,13 @@
 #                --build-arg PIP_INDEX_URL=https://pypi.org/simple .
 # The image ships the same runtime as the desktop app: Chromium, git, node 22, python 3, rg, uv.
 # Pass --build-arg INSTALL_CHROMIUM=false to leave the browser out.
+# Chromium comes from the official CDN: the npmmirror copy lacks chromium-headless-shell
+# for the playwright-core build pinned below, which headless mode needs.
 ARG BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
 ARG NPM_REGISTRY=https://registry.npmmirror.com/
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev
 
 FROM ${BASE_IMAGE} AS build
 ARG NPM_REGISTRY
@@ -25,6 +27,22 @@ ARG NPM_REGISTRY
 WORKDIR /deps
 COPY package.json package-lock.json ./
 RUN npm config set registry "${NPM_REGISTRY}" && npm ci --omit=dev --no-audit --no-fund
+
+# playwright-core has no dependencies of its own, so it is installed in a clean directory:
+# adding it to the runtime tree with `npm install --no-save` fails on npm's tree reconciliation.
+FROM ${BASE_IMAGE} AS playwright
+ARG NPM_REGISTRY
+ARG PLAYWRIGHT_DOWNLOAD_HOST
+ARG INSTALL_CHROMIUM=true
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
+    PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}
+WORKDIR /pw
+RUN if [ "$INSTALL_CHROMIUM" = "true" ]; then \
+      npm config set registry "${NPM_REGISTRY}" \
+      && npm install --no-audit --no-fund playwright-core@1.49.0 \
+      && node node_modules/playwright-core/cli.js install chromium; \
+    else mkdir -p /pw/node_modules/playwright-core /opt/pw-browsers; \
+    fi
 
 FROM ${BASE_IMAGE}
 ARG NPM_REGISTRY
@@ -56,14 +74,17 @@ WORKDIR /app
 COPY --from=deps /deps/node_modules ./node_modules
 COPY --from=build /src/dist/ ./dist/
 COPY package.json ./
-# INSTALL_CHROMIUM=true（默认）时多装 playwright-core 和它配套的 Chromium（系统依赖经 apt 安装），运行期不会联网下载。
-# playwright-core 版本与 Java SDK 的 Playwright 保持一致。
+COPY --from=playwright /pw/node_modules/playwright-core ./node_modules/playwright-core
+COPY --from=playwright /opt/pw-browsers /opt/pw-browsers
+# INSTALL_CHROMIUM=true（默认）时上面两个目录装的是 playwright-core 和它配套的 Chromium，运行期不会联网下载；
+# 设为 false 时两个目录为空。playwright-core 版本与 Java SDK 的 Playwright 保持一致。
+# The browser's system libraries belong to this image, so they are installed here rather than
+# in the `playwright` stage; install-deps reuses the apt mirror selected above.
 RUN if [ "$INSTALL_CHROMIUM" = "true" ]; then \
-      npm install --omit=dev --no-save --no-audit --no-fund --registry="${NPM_REGISTRY}" \
-          playwright-core@1.49.0 \
-      && node node_modules/playwright-core/cli.js install --with-deps chromium \
-      && chown -R taiyiflow:taiyiflow /opt/pw-browsers; \
-    fi
+      node node_modules/playwright-core/cli.js install-deps chromium \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi \
+    && chown -R taiyiflow:taiyiflow /opt/pw-browsers
 # Mount the real configuration over /config/worker.yml; the bundled file is the template.
 COPY deploy/worker.yml /config/worker.yml
 COPY deploy/worker-extensions.mjs /extensions/worker-extensions.mjs

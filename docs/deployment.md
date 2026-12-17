@@ -166,7 +166,7 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 | `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` | pip 安装 `uv` 的包索引；境外可改为 `https://pypi.org/simple` |
 | `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | apt 换源用的主机名；境外可改为 `deb.debian.org` |
 | `INSTALL_CHROMIUM` | `true` | 设为 `false` 时不安装 `playwright-core` 与 Chromium（见下文） |
-| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.npmmirror.com/binaries/playwright` | Chromium 下载源；境外可改为 `https://playwright.azureedge.net` |
+| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.playwright.dev` | Chromium 下载源，走官方 CDN：`cdn.npmmirror.com` 上缺少该版本无头模式需要的 `chromium-headless-shell`，不要改成它 |
 
 镜像默认自带与桌面端一致的常用工具：`git`、`node` 22、`python` 3、`rg`、`uv`（含 `uvx`），后台助理在容器里可以直接使用。默认构建参数 `INSTALL_CHROMIUM=true`，镜像同时自带 `playwright-core` 与 Chromium（与 Java、Python SDK 一致），`tools.browser.mode: headless` 开箱可用。
 
