@@ -361,6 +361,26 @@ describe("deploy ticket bootstrap", () => {
     expect(store.clearCalls).toBe(0);
     expect(seen.issued).toHaveLength(0);
   });
+
+  it.each([
+    [
+      "a non-zero code",
+      () => json(200, { code: 500, data: "无效的Web单点登录令牌(ticket=one-time-ticket)" }),
+      "code=500，无效的Web单点登录令牌(ticket=***)",
+    ],
+    ["HTTP 403", () => json(403, { code: 403, message: "forbidden" }), "HTTP 403，code=403，forbidden"],
+    ["HTTP 401 without JSON", () => new Response("denied", { status: 401 }), "HTTP 401"],
+  ])("reports the upstream rejection reason with %s and keeps the ticket masked", async (_, response, reason) => {
+    const seen = ticketExchange();
+    const sso = fakeFetch((url) =>
+      url.pathname === "/xeai/sso" ? response() : seen.fetch(url, { method: "POST", body: "" }),
+    );
+    const auth = WorkerAuth.ssoTicket("one-time-ticket", new MemoryCredentialStore(), "", { fetch: sso });
+
+    const error = await auth.authenticate("https://example.test").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AuthenticationError);
+    expect((error as Error).message).toBe(`${BOOTSTRAP_REJECTED_DETAIL}（拒绝原因：${reason}）`);
+  });
 });
 
 describe("static worker auth", () => {

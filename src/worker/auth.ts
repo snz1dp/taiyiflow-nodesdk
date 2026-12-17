@@ -332,7 +332,9 @@ export class PersistentWorkerAuth extends WorkerAuth {
       const rejectedDetail = this.rejectedDetail();
       if (error instanceof ExchangeRejected) {
         this.clearRejected();
-        throw new AuthenticationError(rejectedDetail);
+        throw new AuthenticationError(
+          `${rejectedDetail}${rejectionSuffix(error.reason, token)}`,
+        );
       }
       if (error instanceof ExchangeLogin) {
         throw new AuthenticationError(LOGIN_PAGE_DETAIL);
@@ -340,7 +342,9 @@ export class PersistentWorkerAuth extends WorkerAuth {
       if (error instanceof ExchangeStatus) {
         if (REJECTED_STATUSES.has(error.status)) {
           this.clearRejected();
-          throw new AuthenticationError(`${rejectedDetail} (HTTP ${error.status})`);
+          throw new AuthenticationError(
+            `${rejectedDetail}${rejectionSuffix(error.reason, token)}`,
+          );
         }
         throw new AuthenticationError(
           `Persistent credential exchange failed (HTTP ${error.status})`,
@@ -376,15 +380,20 @@ export class PersistentWorkerAuth extends WorkerAuth {
       this.persistentToken = persistent;
       this.token = sessionToken;
     } catch (error) {
+      const ticket = this.bootstrapTicket ?? "";
       if (error instanceof ExchangeRejected) {
-        throw new AuthenticationError(BOOTSTRAP_REJECTED_DETAIL);
+        throw new AuthenticationError(
+          `${BOOTSTRAP_REJECTED_DETAIL}${rejectionSuffix(error.reason, ticket)}`,
+        );
       }
       if (error instanceof ExchangeLogin) {
         throw new AuthenticationError(LOGIN_PAGE_DETAIL);
       }
       if (error instanceof ExchangeStatus) {
         if (REJECTED_STATUSES.has(error.status)) {
-          throw new AuthenticationError(BOOTSTRAP_REJECTED_DETAIL);
+          throw new AuthenticationError(
+            `${BOOTSTRAP_REJECTED_DETAIL}${rejectionSuffix(error.reason, ticket)}`,
+          );
         }
         throw new AuthenticationError(`SSO ticket exchange failed (HTTP ${error.status})`);
       }
@@ -410,14 +419,14 @@ export class PersistentWorkerAuth extends WorkerAuth {
     const ok = response.status >= 200 && response.status < 300;
     const text = await response.text();
     if (!ok) {
-      throw new ExchangeStatus(response.status);
+      throw new ExchangeStatus(response.status, rejectionReason(response.status, text));
     }
     if (!text.trim() || !isJsonPayload(text)) {
       throw new ExchangeLogin();
     }
     const value: unknown = JSON.parse(text);
     if (!isRecord(value) || value["code"] !== 0) {
-      throw new ExchangeRejected();
+      throw new ExchangeRejected(rejectionReason(response.status, text));
     }
     const data = value["data"];
     if (!isRecord(data)) {
@@ -440,14 +449,48 @@ export class PersistentWorkerAuth extends WorkerAuth {
   }
 }
 
-class ExchangeRejected extends Error {}
+class ExchangeRejected extends Error {
+  constructor(readonly reason: string) {
+    super();
+  }
+}
 
 class ExchangeLogin extends Error {}
 
 class ExchangeStatus extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly reason: string,
+  ) {
     super();
   }
+}
+
+/** The upstream status, code and message behind a rejection; never the request itself. */
+function rejectionReason(status: number, text: string): string {
+  const parts = status >= 300 ? [`HTTP ${status}`] : [];
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return parts.join("，");
+  }
+  if (isRecord(value)) {
+    if (value["code"] !== undefined && value["code"] !== null && value["code"] !== 0) {
+      parts.push(`code=${String(value["code"])}`);
+    }
+    const message = value["msg"] ?? value["message"] ?? value["data"];
+    if (typeof message === "string" && message.trim()) {
+      parts.push(message.trim().split(/\s+/).join(" ").slice(0, 200));
+    }
+  }
+  return parts.join("，");
+}
+
+function rejectionSuffix(reason: string, secret: string): string {
+  // xeai may echo the ticket in its message; keep it out of logs and conversations
+  const detail = secret ? reason.split(secret).join("***") : reason;
+  return detail ? `（拒绝原因：${detail}）` : "";
 }
 
 function requiredText(data: Record<string, unknown>, field: string): string {
