@@ -519,6 +519,7 @@ export {
 
 export {
   ApprovalChannel,
+  DesktopApprovalForwarder,
   WorkerApprovalHook,
   type ApprovalAudit,
   type DecisionEvaluator,

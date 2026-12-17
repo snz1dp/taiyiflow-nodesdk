@@ -52,7 +52,7 @@ import { SkillSupplyPolicy } from "../skills/models.js";
 import type { SkillProvider } from "../skills/providers.js";
 import { SkillSource } from "../skills/constants.js";
 import { PermissionSettings, type PermissionSettingsInit } from "../security/permission.js";
-import { WorkerApprovalHook, type ApprovalAudit, type DecisionEvaluator } from "./approvals.js";
+import { WorkerApprovalHook, type ApprovalAudit, type DecisionEvaluator, DesktopApprovalForwarder } from "./approvals.js";
 import { WorkerAuth } from "./auth.js";
 import { WorkerEvent, WorkerEventKind } from "./events.js";
 import {
@@ -546,7 +546,21 @@ export class DigitalWorker {
           )
         : (init.permissionPolicy ?? PermissionPolicy.CONFIRM),
       init.approvalChannel ?? "platform",
-      { approvalHandler: init.approvalHandler, approvalAudit: init.approvalAudit },
+      {
+        approvalHandler: init.approvalHandler,
+        approvalAudit: init.approvalAudit,
+        approvalForwarder: new DesktopApprovalForwarder(
+          async () => {
+            try {
+              return (await new ConfigClient(this.rest).getServiceConfig()).supportSuspend;
+            } catch (error) {
+              this.logger.warn("Unable to load /api/v1/config", { error: redact(error) });
+              return false;
+            }
+          },
+          new SuspendedToolCallClient(this.rest),
+        ),
+      },
     );
     this.agentOptions = {
       accessToken,

@@ -30,6 +30,8 @@ export interface PermissionHook {
     sessionId: string,
     toolCall: ToolCall,
   ): MaybePromise<PermissionDecision | PermissionResult>;
+  /** When present the dispatcher prefers it so the deny reason reaches the model. */
+  evaluate?(sessionId: string, toolCall: ToolCall): MaybePromise<PermissionResult>;
 }
 
 /** Observes the session lifecycle; the SDK logs and swallows errors thrown by these callbacks. */

@@ -12,7 +12,7 @@ import {
 import { definedAttributes, endSpan, type Telemetry } from "../instrumentation.js";
 import { isSuspend, type ToolCall, ToolResult } from "../models/tool.js";
 import { PluginManager, type ToolExecutionContext } from "../plugins/manager.js";
-import { ApprovalBroker, type Approval } from "./approval.js";
+import { ApprovalBroker, ApprovalSuspendedError, type Approval } from "./approval.js";
 
 export interface DispatcherInit {
   readonly permissionPolicy?: PermissionPolicy;
@@ -103,12 +103,19 @@ export class ToolDispatcher {
       return ToolResult.fail(call.id, `Mutating tools are disabled in ${context.requestMode} mode`);
     }
 
-    const permission = await this.checkPermission(
-      context.sessionId,
-      call,
-      permissionHooks,
-      options.signal,
-    );
+    let permission: Approval;
+    try {
+      permission = await this.checkPermission(context.sessionId, call, permissionHooks, options.signal);
+    } catch (error) {
+      if (error instanceof ApprovalSuspendedError) {
+        return ToolResult.suspended(call.id, {
+          result: error.result,
+          response: error.response,
+          deadline: error.deadline,
+        });
+      }
+      throw error;
+    }
     if (permission.decision === PermissionDecision.DENY) {
       return ToolResult.fail(call.id, permission.reason ?? "Permission denied");
     }
@@ -178,11 +185,15 @@ export class ToolDispatcher {
     for (const hook of all) {
       let decision: PermissionResult;
       try {
+        // Hooks exposing `evaluate` keep the deny reason; plain hooks only return a decision.
         decision = normalizeDecision(
-          await withinTimeout(Promise.resolve(hook.onPermission(sessionId, call)), timeoutMs),
+          await withinTimeout(
+            Promise.resolve(hook.evaluate ? hook.evaluate(sessionId, call) : hook.onPermission(sessionId, call)),
+            timeoutMs,
+          ),
         );
       } catch (error) {
-        if (signal?.aborted) {
+        if (signal?.aborted || error instanceof ApprovalSuspendedError) {
           throw error;
         }
         return {

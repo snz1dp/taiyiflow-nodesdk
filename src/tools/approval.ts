@@ -6,6 +6,21 @@ export interface Approval {
   readonly reason?: string;
 }
 
+/**
+ * Thrown by a permission hook when the approval is collected off-process (the desktop approval
+ * panel); the dispatcher reports the call as suspended instead of failing it.
+ */
+export class ApprovalSuspendedError extends Error {
+  constructor(
+    readonly response: string,
+    readonly result?: unknown,
+    readonly deadline?: string,
+  ) {
+    super(response);
+    this.name = "ApprovalSuspendedError";
+  }
+}
+
 export interface ApprovalWaitOptions {
   readonly signal?: AbortSignal;
 }

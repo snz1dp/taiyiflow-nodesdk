@@ -399,9 +399,9 @@ extensions:
 Worker 把审批接到 Agent 的策略级权限入口上，工具分派时依次经过：策略评估 → 策略判定为需要确认（ASK）时进入审批 → 本地裁决写审计。
 
 - **策略评估**：`permissionPolicy`（`readonly`/`confirm`/`auto`，默认 `confirm`）给出基础判定，`permissionSettings` 提供细粒度规则，见[细粒度配置：PermissionSettings](hooks.md#细粒度配置-permissionsettings)；YAML 中对应 `permission-policy` 与 `permission` 段。策略评估超过 30 秒未返回按失败关闭。
-- **平台通道**（`approvalChannel: "platform"`，默认）：策略判定为 ASK 时交给 `approvalHandler`（`DecisionEvaluator`），它应当把审批请求登记到平台并等待平台裁决。SDK 不提供该 handler 的实现。
+- **平台通道**（`approvalChannel: "platform"`，默认）：策略判定为 ASK 时交给 `approvalHandler`（`DecisionEvaluator`），它应当把审批请求登记到平台并等待平台裁决。未配置 `approvalHandler` 时，由 SDK 内置的 `DesktopApprovalForwarder` 转交桌面端审批面板：平台支持挂起（`/api/v1/config` 的 `feature_flags.support_suspend`）时，本次工具调用以挂起结果上报并出现在桌面端审批面板；用户批准后平台续跑，模型重新发起同一个工具调用（工具名与参数相同），Worker 查到该调用已通过就放行一次；驳回或过期后再次发起会重新挂起等待审批；审批仍在等待中则拒绝并提示 `Approval is still pending in the desktop approval panel`。平台不支持挂起时工具调用失败，错误为 `Platform approval is unavailable`。
 - **本地通道**（`approvalChannel: "local"`）：同样交给 `approvalHandler`，但额外要求 `approvalAudit`，每次裁决都先写入平台审计。
-- 审批 handler 必须返回允许或拒绝，仍返回 ASK 视为失败；缺少 handler 或审计时以 `ToolExecutionError` 写工具失败关闭，不会静默放行。平台已裁决的调用不再写入本地审计。
+- 自行配置的 `approvalHandler` 优先于内置转发。审批 handler 必须返回允许或拒绝，仍返回 ASK 视为失败；本地通道缺少 handler 或审计时以 `ToolExecutionError` 写工具失败关闭，不会静默放行。平台已裁决的调用不再写入本地审计。转交桌面端的挂起记录只保存在 Worker 进程内，Worker 重启后会重新发起审批。
 
 ## 运行 Worker
 
