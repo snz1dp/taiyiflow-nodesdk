@@ -12,7 +12,7 @@ import { ToolCall, type WaitingToolCall } from "../models/tool.js";
 import type { ResumableCheckpoint } from "../models/run.js";
 import type { ToolDispatcher } from "../tools/dispatch.js";
 import type { ToolExecutionContext, PluginManager } from "../plugins/manager.js";
-import { DELIVER_PROMPT_HINT, type FileDelivery } from "../plugins/delivery.js";
+import { type FileDelivery } from "../plugins/delivery.js";
 import type { SubtaskMcpResolver } from "./subtasks.js";
 import { SubtaskCapabilitySnapshot } from "./subtasks.js";
 import type { PlatformMcpConnector } from "./platform-mcp.js";
@@ -932,12 +932,8 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
         actorPrincipalId = actor;
       }
     }
-    const hint =
-      this.agentFor(task.flowId).fileDelivery !== undefined
-        ? `${task.inputValue}\n\n${DELIVER_PROMPT_HINT}`
-        : task.inputValue;
     return ChatRequest.fromWire({
-      input_value: hint,
+      input_value: task.inputValue,
       ...(task.files ? { files: [...task.files] } : {}),
       ...(mode ? { request_type: mode } : {}),
       ...(task.childRunId ? { run_id: task.childRunId } : {}),

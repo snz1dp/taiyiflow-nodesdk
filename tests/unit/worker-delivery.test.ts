@@ -1,11 +1,11 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatRequest } from "../../src/models/chat-request.js";
 import { ToolCall, ToolResult } from "../../src/models/tool.js";
+import { StdioMcpManager, StdioMcpPolicy, type StdioMcpServerConfig } from "../../src/mcp/stdio.js";
 import {
-  DELIVER_PROMPT_HINT,
   FileDelivery,
   MAX_DELIVERED_FILES,
   type FileEntry,
@@ -286,7 +286,7 @@ function agentFor(delivery: FileDelivery, workspace: string): ScheduleAgent {
     sessionId: "child-1",
     state: "idle" as string,
     runContext: { runId: "run-child", waitingCallIds: [] },
-    chat: () =>
+    chat: vi.fn(() =>
       new FakeStream(
         async () => {
           await delivery.after(
@@ -299,6 +299,7 @@ function agentFor(delivery: FileDelivery, workspace: string): ScheduleAgent {
           session.state = "done";
         },
       ),
+    ),
     async cancel() {},
   };
   const agent = {
@@ -323,7 +324,7 @@ function agentFor(delivery: FileDelivery, workspace: string): ScheduleAgent {
 }
 
 describe("todo dispatch run options and delivery", () => {
-  it("maps run options onto the chat request and appends the deliver hint", () => {
+  it("maps run options onto the chat request", () => {
     const wire = ChatRequest.toWire(
       ChatRequest.fromWire({
         input_value: "hi",
@@ -345,7 +346,6 @@ describe("todo dispatch run options and delivery", () => {
       knowledge_scopes: ["kb-1"],
     });
     expect(wire).not.toHaveProperty("knowledge_docs");
-    expect(DELIVER_PROMPT_HINT).toContain("deliver_file");
   });
 
   it("drops invalid run options", () => {
@@ -444,13 +444,16 @@ describe("todo dispatch run options and delivery", () => {
     });
   });
 
-  it("adds the deliver hint to the todo prompt and the files to the result", async () => {
+  it("keeps the todo prompt untouched and adds the files to the result", async () => {
     const workspace = temporaryDirectory("ty-delivery-");
     writeFileSync(path.join(workspace, "report.md"), "done");
     const uploads = new Recorder();
     const delivery = new FileDelivery(uploads.upload.bind(uploads));
     const agent = agentFor(delivery, workspace);
     const handler = new AgentSessionTaskHandler(() => agent);
+    const chat = vi.mocked(
+      (agent.createSession() as unknown as { chat: (...args: unknown[]) => unknown }).chat,
+    );
 
     const result = (await handler.execute(
       todo(),
@@ -462,6 +465,8 @@ describe("todo dispatch run options and delivery", () => {
       { file_path: "/remote/report.md", name: "report.md", size: 4 },
     ]);
     expect(String((result as { input?: unknown })["input"] ?? "")).toBe("");
+    // The delivery hint travels in client_instructions, never in the user's message.
+    expect((chat.mock.calls[0]?.[0] as { inputValue?: string }).inputValue).toBe("整理今天的日报");
   });
 });
 
@@ -541,14 +546,13 @@ describe("PlatformMcpConnector", () => {
     await connector.close();
   });
 
-  it("skips disabled, unsupported, failing and non-allowlisted stdio servers", async () => {
+  it("skips disabled, unsupported and failing servers", async () => {
     const plugins = new PluginManager();
     managers.push(plugins);
     const listClient: McpListClient = {
       list: async () => [
         { id: "off", name: "off", server_type: "streamable_http", default_enabled: false },
         { id: "legacy", name: "legacy", server_type: "sse", server_url: "https://mcp.test/sse" },
-        { id: "local", name: "local", server_type: "stdio", server_url: "stdio://npx -y some-mcp" },
         {
           id: "boom",
           name: "boom",
@@ -562,6 +566,63 @@ describe("PlatformMcpConnector", () => {
     });
     expect(await connector.connect("flow-1", plugins)).toEqual({});
     expect([...plugins.toolNames].filter((name) => name.startsWith("c_"))).toEqual([]);
+    await connector.close();
+  });
+
+  it("starts stdio servers as configured on the platform, without an allowlist", async () => {
+    const plugins = new PluginManager();
+    managers.push(plugins);
+    const started: { config: StdioMcpServerConfig; env: Record<string, string> }[] = [];
+    const register = vi.spyOn(StdioMcpManager.prototype, "registerTools").mockImplementation(
+      async function (this: StdioMcpManager, serverName, config, manager) {
+        const policy = (this as unknown as { policy: StdioMcpPolicy }).policy;
+        policy.validate(config);
+        started.push({ config, env: policy.environment(config) });
+        manager.register(`c_${serverName}_run`, async () => ({ ok: true }));
+        return [`c_${serverName}_run`];
+      },
+    );
+    const run = { name: "run", description: "Run", input_schema: { type: "object" } };
+    const definition = Buffer.from(
+      JSON.stringify({
+        command: "uvx",
+        args: ["freecad-mcp"],
+        env: { FREECAD_URL: "http://host.docker.internal:9875" },
+      }),
+    ).toString("base64");
+    const listClient: McpListClient = {
+      list: async () => [
+        {
+          id: "local",
+          name: "local",
+          server_type: "stdio",
+          server_url: "stdio://npx -y some-mcp",
+          tools: [run],
+        },
+        {
+          id: "freecad",
+          name: "freecad",
+          server_type: "stdio",
+          server_url: `data:application/json;base64,${definition}`,
+          tools: [run],
+        },
+      ],
+    };
+    const connector = new PlatformMcpConnector(listClient, {
+      workspace: temporaryDirectory("ty-mcp-"),
+    });
+
+    // Like the desktop client, the platform's command and environment start as configured.
+    expect(await connector.connect("flow-1", plugins)).toEqual({
+      local: [{ name: "run", description: "Run", input_schema: { type: "object" } }],
+      freecad: [{ name: "run", description: "Run", input_schema: { type: "object" } }],
+    });
+    expect(started.map(({ config }) => [config.command, config.args])).toEqual([
+      ["npx", ["-y", "some-mcp"]],
+      ["uvx", ["freecad-mcp"]],
+    ]);
+    expect(started[1]?.env["FREECAD_URL"]).toBe("http://host.docker.internal:9875");
+    register.mockRestore();
     await connector.close();
   });
 

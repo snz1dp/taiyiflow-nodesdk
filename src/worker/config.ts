@@ -200,8 +200,6 @@ export class WorkerBrowserConfig {
 /** The `mcp` section: platform via-client MCP servers the Worker connects itself. */
 export interface WorkerMcpConfig {
   readonly enabled: boolean;
-  /** Stdio launch commands the Worker may start; other stdio servers are skipped. */
-  readonly allowedCommands: readonly string[];
   readonly requestTimeoutMs: number;
 }
 
@@ -483,7 +481,6 @@ function mcp(values: Raw): WorkerMcpConfig {
   const section = mapping(values["mcp"], "mcp");
   const config: WorkerMcpConfig = {
     enabled: boolean(section["enabled"], "mcp.enabled", true),
-    allowedCommands: strings(section["allowed_commands"], "mcp.allowed-commands"),
     requestTimeoutMs: durationMs(section["request_timeout"], "mcp.request-timeout", 30_000),
   };
   if (config.requestTimeoutMs <= 0) {
@@ -1040,7 +1037,6 @@ export function buildWorker(
     ...(config.mcp.enabled
       ? {
           mcp: {
-            allowedCommands: config.mcp.allowedCommands,
             requestTimeoutMs: config.mcp.requestTimeoutMs,
           },
         }

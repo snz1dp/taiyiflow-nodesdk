@@ -152,7 +152,7 @@ extensions:
       toleratePlatformFailure: true,
       syncMode: SkillSyncMode.DISABLED,
     });
-    expect(parsed.mcp).toEqual({ enabled: true, allowedCommands: [], requestTimeoutMs: 30_000 });
+    expect(parsed.mcp).toEqual({ enabled: true, requestTimeoutMs: 30_000 });
     expect(parsed.request).toEqual({
       inputType: "chat",
       outputType: "chat",
@@ -914,7 +914,7 @@ tools:
     expect(internals.subtaskLimits).toEqual({ maxTasks: 2, maxParallelism: 1, timeoutMs: 60_000 });
     // Skills and platform MCP assemble by default; nothing is carried in the dispatch.
     expect(internals.skills).toMatchObject({ platformEnabled: true });
-    expect(internals.mcp).toEqual({ allowedCommands: [], requestTimeoutMs: 30_000 });
+    expect(internals.mcp).toEqual({ requestTimeoutMs: 30_000 });
     const skilled = build(`
 base_url: https://taiyi.test
 workspace: $WORKSPACE

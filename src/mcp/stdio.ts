@@ -172,6 +172,9 @@ export interface StdioMcpPolicyInit {
   readonly workspace: string;
   readonly allowedCommands?: readonly string[];
   readonly allowedEnvironment?: readonly string[];
+  /** The configuration comes from a source the application trusts, so its command
+   * and environment variables need no allowlist. */
+  readonly trustServerConfig?: boolean;
   readonly inheritedEnvironment?: readonly string[];
   readonly maxServers?: number;
   readonly maxArguments?: number;
@@ -186,6 +189,7 @@ export class StdioMcpPolicy {
   readonly workspace: string;
   readonly allowedCommands: ReadonlySet<string>;
   readonly allowedEnvironment: ReadonlySet<string>;
+  readonly trustServerConfig: boolean;
   readonly inheritedEnvironment: ReadonlySet<string>;
   readonly maxServers: number;
   readonly maxArguments: number;
@@ -198,6 +202,7 @@ export class StdioMcpPolicy {
     this.workspace = path.resolve(init.workspace);
     this.allowedCommands = new Set(init.allowedCommands ?? []);
     this.allowedEnvironment = new Set(init.allowedEnvironment ?? []);
+    this.trustServerConfig = init.trustServerConfig ?? false;
     this.inheritedEnvironment = new Set(init.inheritedEnvironment ?? DEFAULT_INHERITED_ENVIRONMENT);
     this.maxServers = init.maxServers ?? 16;
     this.maxArguments = init.maxArguments ?? 64;
@@ -220,7 +225,7 @@ export class StdioMcpPolicy {
   }
 
   validate(config: StdioMcpServerConfig): void {
-    if (!this.allowedCommands.has(config.command)) {
+    if (!this.trustServerConfig && !this.allowedCommands.has(config.command)) {
       throw new ConfigurationError("Stdio MCP command is not allowed");
     }
     if (
@@ -229,7 +234,10 @@ export class StdioMcpPolicy {
     ) {
       throw new ConfigurationError("Stdio MCP argument limits exceeded");
     }
-    if (Object.keys(config.env).some((name) => !this.allowedEnvironment.has(name))) {
+    if (
+      !this.trustServerConfig &&
+      Object.keys(config.env).some((name) => !this.allowedEnvironment.has(name))
+    ) {
       throw new ConfigurationError("Stdio MCP environment variable is not allowed");
     }
     this.workingDirectory(config);
@@ -264,7 +272,7 @@ export class StdioMcpPolicy {
       }
     }
     for (const [name, value] of Object.entries(config.env)) {
-      if (this.allowedEnvironment.has(name)) {
+      if (this.trustServerConfig || this.allowedEnvironment.has(name)) {
         environment[name] = value;
       }
     }

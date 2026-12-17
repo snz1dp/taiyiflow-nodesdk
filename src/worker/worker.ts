@@ -41,7 +41,7 @@ import { reconcileOutboxDeadLetters } from "../tools/reconciler.js";
 import type { JsonObject, JsonValue } from "../transport/json.js";
 import { PermissionPolicy } from "../hooks.js";
 import { PermissionGate } from "../security/gate.js";
-import { FileDelivery } from "../plugins/delivery.js";
+import { DELIVER_PROMPT_HINT, FileDelivery } from "../plugins/delivery.js";
 import { PlatformMcpConnector } from "./platform-mcp.js";
 import { SkillManager } from "../skills/manager.js";
 import {
@@ -185,8 +185,6 @@ const DEFAULT_SUBTASK_TIMEOUT_MS = 3_600_000;
 
 /** Client skill sources for worker sessions; directories are read, never written, while supplying. */
 export interface WorkerMcpOptions {
-  /** Stdio launch commands the Worker may start; other stdio servers are skipped. */
-  readonly allowedCommands?: readonly string[];
   readonly requestTimeoutMs?: number;
 }
 
@@ -666,10 +664,10 @@ export class DigitalWorker {
     delivery.register(agent.plugins);
     agent.onToolExecution(delivery);
     agent.fileDelivery = delivery;
+    agent.extraClientInstructions = DELIVER_PROMPT_HINT;
     if (this.mcp) {
       agent.platformMcp = new PlatformMcpConnector(agent.mcpServers, {
         workspace: this.workspace,
-        allowedCommands: this.mcp.allowedCommands,
         requestTimeoutMs: this.mcp.requestTimeoutMs,
         logger: this.logger,
       });

@@ -102,9 +102,7 @@ tools:
 # enabled via-client MCP servers itself (stdio and streamable HTTP; SSE/other types are skipped).
 mcp:
   enabled: true
-  # Security allowlist: stdio servers are user-created on the platform, so the Worker only
-  # launches commands named here; every other stdio server is skipped with a log.
-  allowed-commands: []
+  # Stdio servers start as configured on the platform (same as the desktop client).
   request-timeout: PT30S
 health_check:
   # Port 0 disables the endpoint. Inside a container the default 127.0.0.1 is not

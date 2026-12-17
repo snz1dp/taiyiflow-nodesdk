@@ -18,6 +18,7 @@ import {
 } from "./hooks.js";
 import { ToolCall } from "./models/tool.js";
 import { applyEnvironmentHint, CLIENT_KINDS, type ClientKind } from "./environment-hint.js";
+import { mergeClientInstructions } from "./instructions.js";
 import { registerBuiltinPlugins } from "./plugins/builtin.js";
 import { SkillManager } from "./skills/manager.js";
 import { SkillQuery, SkillSelection, validateSkillPackagePayloads } from "./skills/models.js";
@@ -384,6 +385,8 @@ export class TaiyiAgent {
   clientToolGroups: Readonly<Record<string, readonly unknown[]>> = {};
   /** Worker-only: task output delivery ledger (deliver_file); undefined outside the Worker. */
   fileDelivery: FileDelivery | undefined;
+  /** Extra text sent in clientInstructions with every request; the server places it in the system prompt. */
+  extraClientInstructions: string | undefined;
   /** Worker-only: connects the platform's via-client MCP servers for a flow. */
   platformMcp: PlatformMcpConnector | undefined;
   private readonly flowMetadata = new Map<string, FlowMetadata>();
@@ -876,6 +879,12 @@ export class TaiyiAgent {
       this.workspaceFor(flowId, session.sessionId),
       this.options.clientKind,
     );
+    if (this.extraClientInstructions !== undefined) {
+      request.clientInstructions = mergeClientInstructions(
+        request.clientInstructions,
+        this.extraClientInstructions,
+      );
+    }
     context.lastRequest = structuredClone(request);
   }
 

@@ -17,8 +17,6 @@ export interface McpListClient {
 
 export interface PlatformMcpConnectorInit {
   readonly workspace: string;
-  /** Stdio launch commands the Worker may start; every other stdio server is skipped. */
-  readonly allowedCommands?: readonly string[];
   readonly requestTimeoutMs?: number;
   readonly listClient?: McpListClient;
   readonly logger?: Logger;
@@ -71,11 +69,10 @@ export class PlatformMcpConnector {
     this.listClient = init.listClient ?? listClient;
     this.logger = init.logger ?? NOOP_LOGGER;
     const requestTimeoutMs = init.requestTimeoutMs ?? 30_000;
+    // Like the desktop client, the Worker starts the platform's stdio servers as
+    // configured: their command and environment variables need no allowlist.
     this.stdio = new StdioMcpManager(
-      new StdioMcpPolicy({
-        workspace: init.workspace,
-        allowedCommands: init.allowedCommands ?? [],
-      }),
+      new StdioMcpPolicy({ workspace: init.workspace, trustServerConfig: true }),
       { requestTimeoutMs },
     );
   }
