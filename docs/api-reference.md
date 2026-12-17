@@ -17,6 +17,7 @@
   - [`src/errors.ts`](#srcerrorsts)
   - [`src/hooks.ts`](#srchooksts)
   - [`src/agent.ts`](#srcagentts)
+  - [`src/environment-hint.ts`](#srcenvironment-hintts)
   - [`src/session.ts`](#srcsessionts)
   - [`src/models/constants.ts`](#srcmodelsconstantsts)
   - [`src/models/chat-request.ts`](#srcmodelschat-requestts)
@@ -383,6 +384,7 @@ The platform may or may not have accepted the submission; never resubmit blindly
 无说明。
 
 - `onPermission(sessionId: string, toolCall: ToolCall): MaybePromise<PermissionDecision | PermissionResult>`
+- `evaluate?(sessionId: string, toolCall: ToolCall): MaybePromise<PermissionResult>` — When present the dispatcher prefers it so the deny reason reaches the model.
 
 #### `PermissionResult`
 
@@ -515,6 +517,7 @@ AGENT_DEFAULTS: { readonly timeoutMs: 30000; readonly connectTimeoutMs: 10000; r
 - `clientId?: string`
 - `deviceId?: string`
 - `clientType?: ClientType`
+- `clientKind?: ClientKind` — Collaboration client kind reported in the environment hint; a worker passes its resolved type.
 - `requestDefaults?: RequestDefaultsInput`
 - `flowAdapter?: (request: ChatRequest) => ChatRequest | undefined` — Customizes every new-start request; attach/resume never invoke it.
 - `streamHooks?: readonly StreamHook[]`
@@ -600,6 +603,9 @@ Validates the configuration and fills defaults; throws `ConfigurationError` on t
 - `sessionHooks: SessionHook[]`
 - `toolHooks: ToolExecutionHook[]`
 - `permissionHooks: PermissionHook[]`
+- `clientToolGroups: Readonly<Record<string, readonly unknown[]>>` — Worker-only: platform MCP tools bound per server name alongside the local group.
+- `fileDelivery: FileDelivery | undefined` — Worker-only: task output delivery ledger (deliver_file); undefined outside the Worker.
+- `platformMcp: PlatformMcpConnector | undefined` — Worker-only: connects the platform's via-client MCP servers for a flow.
 - `constructor(options: AgentOptions)`
 - `notifications(): NotificationClient`
 - `reconcileDeadLetters(init?: ` — Resolves dead-letter outbox entries against the platform's tool call records; never replays.
@@ -628,6 +634,52 @@ Validates the configuration and fills defaults; throws `ConfigurationError` on t
 - `getFlowMetadata(flowId: string): Promise<FlowMetadata>` — Internal: caches the feature view of one flow.
 - `prepareToolSupply(session: AgentSession, request: ChatRequest): Promise<void>` — Internal: binds the client tool supply to a new-start request, or replays the run's snapshot for attach/resume. Client tools reach the model only through `client_mcp_servers.local`; `available_tools` then lists their `c_local_` names.
 - `dispatchToolEvent(session: AgentSession, event: StreamEvent, flowId: string): Promise<void>` — Internal: executes one tool event and reports its result over REST.
+
+### `src/environment-hint.ts`
+
+#### `CLIENT_KINDS`
+
+值。
+
+协作端类型：Worker 按凭证形态传入（主体凭证 assistant、人类账号 text、其余 agentbot），其他调用方不传。
+
+`CLIENT_KINDS: readonly ["assistant", "agentbot", "text"]`
+
+#### `ClientKind`
+
+类型。
+
+无说明。
+
+`type ClientKind = (typeof CLIENT_KINDS)[number];`
+
+#### `ENVIRONMENT_TWEAK_KEY`
+
+值。
+
+客户端环境提示：随新发起的流请求放在 tweaks.taiyiflow_environment 里，让服务端模型知道 客户端的操作系统、架构与可用工具。格式与桌面端、CLI 一致。
+
+`ENVIRONMENT_TWEAK_KEY = "taiyiflow_environment"`
+
+#### `applyEnvironmentHint`
+
+函数。
+
+进程内只探测一次工具；调用方自带的同名键会被覆盖。
+
+```ts
+function applyEnvironmentHint(request: ChatRequest, workingDir: string, clientKind?: ClientKind | undefined): Promise<void>;
+```
+
+#### `buildEnvironmentHint`
+
+函数。
+
+无说明。
+
+```ts
+function buildEnvironmentHint(workingDir: string | undefined, toolsInline: string, clientKind?: ClientKind | undefined): string;
+```
 
 ### `src/session.ts`
 
@@ -897,7 +949,7 @@ SessionState: { readonly IDLE: "idle"; readonly CONNECTING: "connecting"; readon
 Request-option fields replayed by retry/repeat/restart; identity and run-correlation fields are excluded.
 
 ```ts
-REQUEST_OPTION_FIELDS: readonly ["requestType", "inputType", "outputType", "model", "reasoning", "internetSearch", "knowledgeScopes", "knowledgeDocs", "agentAutoLoopEnabled", "agentAutoLoopMaxRounds", "imageGenerationEnabled", "groupId", "relationSessions", "clientInstructions", "agentAppId", "agentAppOwnerId", "clientContextDir", "longTermMemoryEnabled", "…
+REQUEST_OPTION_FIELDS: readonly ["requestType", "inputType", "outputType", "model", "reasoning", "thinkingEffort", "internetSearch", "knowledgeScopes", "knowledgeDocs", "agentAutoLoopEnabled", "agentAutoLoopMaxRounds", "imageGenerationEnabled", "groupId", "relationSessions", "clientInstructions", "agentAppId", "agentAppOwnerId", "clientContextDir", "longTer…
 ```
 
 #### `ChatRequest`
@@ -3924,6 +3976,7 @@ Denies every command and environment variable until the application allows it.
 - `workspace: string`
 - `allowedCommands: ReadonlySet<string>`
 - `allowedEnvironment: ReadonlySet<string>`
+- `trustServerConfig: boolean`
 - `inheritedEnvironment: ReadonlySet<string>`
 - `maxServers: number`
 - `maxArguments: number`
@@ -3989,6 +4042,7 @@ Removes whole frames from the start of `buffer`; what remains is an unfinished f
 - `workspace: string`
 - `allowedCommands?: readonly string[]`
 - `allowedEnvironment?: readonly string[]`
+- `trustServerConfig?: boolean` — The configuration comes from a source the application trusts, so its command and environment variables need no allowlist.
 - `inheritedEnvironment?: readonly string[]`
 - `maxServers?: number`
 - `maxArguments?: number`
@@ -4137,6 +4191,7 @@ Reports only the outermost error class name and an HTTP status code; messages, U
 - `deviceId?: string`
 - `instanceId?: string`
 - `credentialHeaders?: Readonly<Record<string, string>>`
+- `onUnauthorized?: () => Promise<void>`
 - `heartbeatIntervalMs?: number`
 - `inboundSilenceTimeoutMs?: number`
 - `reconnectDelayMs?: number`
@@ -4330,6 +4385,7 @@ A task the platform dispatched over the collaboration socket; `payload` keeps th
 - `sourcePrincipalType: string`
 - `sourcePrincipalId: string`
 - `files: readonly string[] | undefined`
+- `runOptions: Readonly<Record<string, unknown>>` — Dispatch run options (reasoning, thinking_effort, model, internet_search, knowledge scopes/docs).
 - `static fromPayload(payload: Payload, taskType: string): TaskDispatch`
 - `withVersion(version: number): TaskDispatch`
 
@@ -4583,6 +4639,8 @@ Full text plus the last AI message, split on `split_assistant_message`.
 - `split(): void`
 - `get fullText(): string`
 - `get lastText(): string`
+- `since(marker: number): string[]` — Text appended after the first `marker` chunks.
+- `get count(): number`
 
 #### `checkScheduleRunRecord`
 
@@ -4662,9 +4720,12 @@ Keeps only the non-think segments; an unclosed think block drops everything afte
 
 接口。`interface ScheduleAgent`
 
-The agent surface a worker task needs; `TaiyiAgent` satisfies it.
+无说明。
 
 - `workspace: string`
+- `workspaceFor?(flowId: string, sessionId: string): string` — Per-session workspace directory; the task's working directory for relative paths.
+- `fileDelivery?: FileDelivery` — Worker-only task output delivery ledger (deliver_file).
+- `platformMcp?: PlatformMcpConnector` — Worker-only platform MCP connector; connects a flow's via-client servers.
 - `toolHooks: readonly ToolExecutionHook[]`
 - `permissionHooks: readonly PermissionHook[]`
 - `schedules: ScheduleClient`
@@ -4716,6 +4777,15 @@ The agent surface a worker task needs; `TaiyiAgent` satisfies it.
 
 `ApprovalChannel: { readonly PLATFORM: "platform"; readonly LOCAL: "local"; }`
 
+#### `DesktopApprovalForwarder`
+
+类。`class DesktopApprovalForwarder`
+
+没有配置审批 handler 时，把需要确认的工具调用挂起，交给桌面端审批面板处理。 挂起后平台暂停本次运行；用户在桌面端批准后平台续跑，模型会重新发起同一个工具调用， 此时查到之前挂起的那次调用已通过，就放行这一次。驳回或过期则视为新的申请，再次挂起。
+
+- `constructor(supportSuspend: SupportSuspend, suspendedCalls: SuspendedCallLookup)`
+- `evaluate(sessionId: string, toolCall: ToolCall, reason: string | undefined): Promise<PermissionResult>`
+
 #### `WorkerApprovalHook`
 
 类。`class WorkerApprovalHook`
@@ -4752,6 +4822,7 @@ type DecisionEvaluator = Pick<PermissionHook, "onPermission"> & { evaluate?(sess
 
 - `approvalHandler?: DecisionEvaluator`
 - `approvalAudit?: ApprovalAudit`
+- `approvalForwarder?: DesktopApprovalForwarder`
 
 ### `src/worker/auth.ts`
 
@@ -5093,6 +5164,7 @@ Validated `worker.yml`; secrets are referenced by environment variable name only
 - `stateDir: string | undefined`
 - `outbox: WorkerOutboxConfig`
 - `tools: WorkerToolsConfig`
+- `mcp: WorkerMcpConfig`
 - `static load(file: string): Promise<WorkerConfig>`
 - `static parse(source: string): WorkerConfig`
 - `createAuth(secrets?: Readonly<Record<string, string | undefined>>): WorkerAuth` — Resolves the secrets named by this configuration, or reads them from the file named by `auth.secrets-file`; the configuration object itself never holds a credential.
@@ -5454,6 +5526,7 @@ The default routing predicate: tasks the agent session handler can execute.
 - `subtaskMaxParallelism?: number`
 - `subtaskTimeoutMs?: number`
 - `skills?: WorkerSkillsOptions`
+- `mcp?: WorkerMcpOptions` — Connects the platform's via-client MCP servers in every worker agent when enabled.
 - `authBaseUrl?: string`
 - `loginPathPatterns?: readonly string[]`
 - `collaborationClientType?: CollaborationClientType`
@@ -5480,7 +5553,7 @@ The default routing predicate: tasks the agent session handler can execute.
 
 接口。`interface WorkerSkillsOptions`
 
-Client skill sources for worker sessions; directories are read, never written, while supplying.
+无说明。
 
 - `workspaceDir?: string`
 - `userDir?: string`
