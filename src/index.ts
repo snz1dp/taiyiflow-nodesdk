@@ -532,8 +532,12 @@ export {
   PRINCIPAL_CREDENTIAL_HEADER,
   PRINCIPAL_CREDENTIAL_PREFIX,
   PersistentWorkerAuth,
+  PrivateKeyWorkerAuth,
   StaticWorkerAuth,
   WorkerAuth,
+  PRIVATE_KEY_ERROR,
+  PRIVATE_KEY_JWT_LIFETIME_SECONDS,
+  PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS,
   type PersistentWorkerAuthInit,
 } from "./worker/auth.js";
 
@@ -605,3 +609,5 @@ export {
   type SubtaskMcpResolver,
   type SubtaskOrchestratorInit,
 } from "./worker/subtasks.js";
+export { WORKER_OWNED_SESSION_OWNER, sessionWorkspaceOwner } from "./worker/session-tasks.js";
+export { SESSION_OWNERS_FILE, SessionOwnerStore } from "./worker/session-owner-store.js";

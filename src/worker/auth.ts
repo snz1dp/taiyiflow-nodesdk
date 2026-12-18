@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createSign, randomBytes, type KeyObject } from "node:crypto";
 
 import { ApiError, AuthenticationError, ConfigurationError, TransportError } from "../errors.js";
 import {
@@ -12,8 +12,13 @@ export const PRINCIPAL_CREDENTIAL_PREFIX = "tyac-";
 export const PRINCIPAL_CREDENTIAL_HEADER = "X-Taiyi-Principal-Credential";
 const REJECTED_STATUSES = new Set([400, 401, 403, 410]);
 const EXCHANGE_TIMEOUT_MS = 10_000;
-export const BOOTSTRAP_REJECTED_DETAIL =
-  "部署票据无效或已过期，请在桌面端重新导出部署配置";
+/** Lifetime of a self-signed gateway token; the same as the backend's own gateway tokens. */
+export const PRIVATE_KEY_JWT_LIFETIME_SECONDS = 300;
+/** A token with less than this left is re-signed on use so it cannot expire in flight. */
+export const PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS = 60;
+export const PRIVATE_KEY_ERROR =
+  "Invalid private key for rs256_private_key: expected an RSA private key in PEM form";
+export const BOOTSTRAP_REJECTED_DETAIL = "部署票据无效或已过期，请在桌面端重新导出部署配置";
 /** A ticket-bootstrapped worker has no usable ticket any more once its own token is rejected. */
 export const STORED_CREDENTIAL_REJECTED_DETAIL = "助理登录凭证已失效，请在桌面端重新导出部署配置";
 
@@ -37,6 +42,19 @@ export abstract class WorkerAuth {
     return new StaticWorkerAuth(token);
   }
 
+  /**
+   * Signs short-lived RS256 gateway tokens with an RSA private key, the same claims as the
+   * gateway's ApiHelper tokens (`iss` = the application token, `exp`). The token is signed once
+   * and reused; it is re-signed on use when its remaining lifetime falls below
+   * {@link PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS}, and immediately after a 401.
+   *
+   * @param privateKey PKCS#8 or PKCS#1 PEM, a PEM with literal `\n` line breaks, or the bare
+   * base64 body of a PKCS#8 key
+   */
+  static rs256PrivateKey(token: string, privateKey: string): WorkerAuth {
+    return new PrivateKeyWorkerAuth(token, privateKey);
+  }
+
   static persistentToken(
     token: string,
     deviceId: string,
@@ -51,7 +69,12 @@ export abstract class WorkerAuth {
    * own and keeps that in the store. A stored credential wins over the ticket, so the ticket is
    * only used on first start.
    */
-  static ssoTicket(ticket: string, store: CredentialStore, deviceId = "", init: PersistentWorkerAuthInit = {}): WorkerAuth {
+  static ssoTicket(
+    ticket: string,
+    store: CredentialStore,
+    deviceId = "",
+    init: PersistentWorkerAuthInit = {},
+  ): WorkerAuth {
     return new PersistentWorkerAuth(ticket, deviceId, store, init, true);
   }
 
@@ -219,6 +242,81 @@ export class StaticWorkerAuth extends WorkerAuth {
   protected async refreshToken(): Promise<void> {}
 }
 
+/** Self-signing gateway credential: there is nothing to exchange, so signing replaces refreshing. */
+export class PrivateKeyWorkerAuth extends WorkerAuth {
+  private readonly token: string;
+  private readonly key: KeyObject;
+  private signed: { token: string; expiresAt: number } | undefined;
+
+  constructor(token: string, privateKey: string) {
+    super();
+    if (!token.trim()) {
+      throw new ConfigurationError("Authentication token is required");
+    }
+    this.token = token;
+    this.key = parsePrivateKey(privateKey);
+  }
+
+  override get supportsRefresh(): boolean {
+    return true;
+  }
+
+  accessToken(): string {
+    if (
+      this.signed === undefined ||
+      this.signed.expiresAt - this.now() < PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS
+    ) {
+      this.signed = this.sign();
+    }
+    return this.signed.token;
+  }
+
+  protected async authenticateToken(): Promise<void> {
+    this.accessToken();
+  }
+
+  /** The next `accessToken()` signs a new token instead of reusing the rejected one. */
+  protected async refreshToken(): Promise<void> {
+    this.signed = undefined;
+  }
+
+  protected now(): number {
+    return Math.floor(Date.now() / 1000);
+  }
+
+  private sign(): { token: string; expiresAt: number } {
+    const now = this.now();
+    const expiresAt = now + PRIVATE_KEY_JWT_LIFETIME_SECONDS;
+    const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claims = base64Url(JSON.stringify({ iss: this.token, exp: expiresAt }));
+    const signer = createSign("RSA-SHA256");
+    signer.update(`${header}.${claims}`);
+    return { token: `${header}.${claims}.${base64Url(signer.sign(this.key))}`, expiresAt };
+  }
+}
+
+/** Accepts every PEM form a deployment may carry; the message never echoes the key material. */
+function parsePrivateKey(value: string): KeyObject {
+  const text = value.replace(/\\n/g, "\n").trim();
+  const pem =
+    text && !text.includes("-----BEGIN")
+      ? `-----BEGIN PRIVATE KEY-----\n${text}\n-----END PRIVATE KEY-----`
+      : text;
+  try {
+    const key = createPrivateKey(pem);
+    if (key.asymmetricKeyType === "rsa") {
+      return key;
+    }
+  } catch {
+    // Reported below without the key material.
+  }
+  throw new ConfigurationError(PRIVATE_KEY_ERROR);
+}
+
+function base64Url(value: string | Buffer): string {
+  return Buffer.from(value).toString("base64url");
+}
+
 export class PersistentWorkerAuth extends WorkerAuth {
   private readonly store: CredentialStore;
   private readonly fetchImpl: typeof fetch;
@@ -332,9 +430,7 @@ export class PersistentWorkerAuth extends WorkerAuth {
       const rejectedDetail = this.rejectedDetail();
       if (error instanceof ExchangeRejected) {
         this.clearRejected();
-        throw new AuthenticationError(
-          `${rejectedDetail}${rejectionSuffix(error.reason, token)}`,
-        );
+        throw new AuthenticationError(`${rejectedDetail}${rejectionSuffix(error.reason, token)}`);
       }
       if (error instanceof ExchangeLogin) {
         throw new AuthenticationError(LOGIN_PAGE_DETAIL);
@@ -342,9 +438,7 @@ export class PersistentWorkerAuth extends WorkerAuth {
       if (error instanceof ExchangeStatus) {
         if (REJECTED_STATUSES.has(error.status)) {
           this.clearRejected();
-          throw new AuthenticationError(
-            `${rejectedDetail}${rejectionSuffix(error.reason, token)}`,
-          );
+          throw new AuthenticationError(`${rejectedDetail}${rejectionSuffix(error.reason, token)}`);
         }
         throw new AuthenticationError(
           `Persistent credential exchange failed (HTTP ${error.status})`,

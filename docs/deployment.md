@@ -65,12 +65,12 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 - `playwright-core`（浏览器工具）与 `@opentelemetry/api`（OpenTelemetry）是可选同伴依赖，需要对应能力时自行安装，核心包不依赖它们。
 - Worker 只需要**出站**访问，不需要任何入站端口（健康检查端口只建议对编排层开放）。需要可达的目标：
 
-| 目标                                                               | 用途                                                                   |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `base-url` 下的 `/api/v1/*`                                        | REST：认证、`/api/v1/config`、任务与检查点查询、工具结果回填、文件上传 |
-| `base-url` 下的协同 WebSocket（`/api/v1/agents/client/websocket`） | 任务派发、状态回报、通知、恢复指令；连接需保持长连接                   |
+| 目标                                                               | 用途                                                                                                                                            |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base-url` 下的 `/api/v1/*`                                        | REST：认证、`/api/v1/config`、任务与检查点查询、工具结果回填、文件上传                                                                          |
+| `base-url` 下的协同 WebSocket（`/api/v1/agents/client/websocket`） | 任务派发、状态回报、通知、恢复指令；连接需保持长连接                                                                                            |
 | `auth-base-url`（可选）                                            | persistentToken 的 SSO 盐值、交换与 401 换牌；须写到 `/xeai`（如 `https://gateway.example.com/xeai`），未配置时使用 `base-url` 源站下的 `/xeai` |
-| 允许访问的公网地址                                                 | 仅当启用浏览器工具时，Chromium 的导航与页面子资源请求                  |
+| 允许访问的公网地址                                                 | 仅当启用浏览器工具时，Chromium 的导航与页面子资源请求                                                                                           |
 
 工具结果只通过 `base-url` 回报，没有单独的服务通道地址；配置 `service-base-url` 会直接报错。
 
@@ -80,41 +80,42 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 
 `worker.yml` 的键使用 kebab-case（写成 snake_case 也可以）。时长类字段接受两种写法：纯数字按**毫秒**解释，字符串必须是 ISO-8601 时长（如 `PT30S`、`PT20M`、`PT1H`）。下面的默认值来自 `WorkerConfig` 的解析逻辑：
 
-| 键                                                                           | 默认值                                 | 说明                                                                                                                         |
-| ---------------------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `base-url`                                                                   | 必填                                   | 平台地址                                                                                                                     |
-| `workspace`                                                                  | 必填                                   | 会话工作区根目录；文件、Shell、截图与技能都在其下                                                                            |
-| `state-dir`                                                                  | 无                                     | Outbox 落盘目录；不配置时 Outbox 仅在内存中，进程重启即丢失待补传记录。应位于 workspace 之外                                 |
-| `auth-base-url`                                                              | 空                                     | 见上节                                                                                                                       |
-| `login-path-patterns`                                                        | `/login`                               | REST 登录重定向判定使用的登录路径片段；声明后替换内置值                                                                      |
-| `collaboration-client-type`                                                  | 按认证形态推导                         | 协同握手类型：`text` / `agentbot` / `assistant`。带接入凭证时为 `assistant`，persistentToken 为 `text`，其余为 `agentbot`    |
-| `client-id` / `device-id`                                                    | 自动生成                               | 终端标识；留空时 `client-id` 取随机 UUID，`device-id` 取认证的设备标识                                                       |
-| `recovery-policy`                                                            | `auto`                                 | 任务会话断连后的恢复策略                                                                                                     |
-| `permission-policy`                                                          | `confirm`                              | 工具权限总策略                                                                                                               |
-| `permission.rules` / `write-confirmation` / `categories`                     | 空                                     | 权限规则、写操作确认方式与分类策略，传给会话的权限门控                                                                       |
-| `approval.channel`                                                           | `platform`                             | 审批通道：平台审批为默认；`local` 需要自行提供 `extensions.approval-handler` 与 `approval-audit`，缺少适配器时写工具失败关闭 |
-| `auth.type`                                                                  | 必填                                   | `api_key` / `jwt` / `persistent_token` / `sso_ticket`                                                                        |
-| `auth.token-secret`                                                          | 空                                     | **环境变量名**，其值才是令牌；YAML 不保存令牌本身。`persistent_token`、`sso_ticket` 之外的形式必填                           |
-| `auth.device-id`                                                             | 空                                     | persistentToken 的设备标识；留空时取顶层的 `device-id`（`sso_ticket` 仍为空时由 SDK 生成）                                  |
-| `auth.credential-file` / `auth.key-file`                                     | 无                                     | `persistent_token`、`sso_ticket` 必填：加密凭证文件与密钥文件，应位于 workspace 与 state 之外                                |
-| `auth.principal-credential-secret`                                           | 空                                     | 可选的接入凭证环境变量名（`tyac-` 开头的主体凭证）                                                                           |
-| `identity.worker-id`                                                         | 空                                     | 为空时需要 `extensions.worker-registrar` 向平台登记并取得身份                                                                |
-| `identity.display-name`                                                      | 空                                     | 平台展示名；没有固定 `worker-id` 时必填                                                                                      |
-| `identity.role`                                                              | `collaboration_worker`                 | 角色                                                                                                                         |
-| `identity.abilities`                                                         | 空                                     | 能力声明；只声明已实现的能力                                                                                                 |
-| `identity.device-name`                                                       | 主机名截断到 64 字符                   | 协同握手显示的设备名                                                                                                         |
-| `identity.principal-id`                                                      | 按认证形态                             | 会话归属主体；留空时使用平台在 `connection.ready` 宣告的主体                                                                 |
-| `execution.concurrency`                                                      | `3`                                    | 同时执行的任务数；之外还有固定 128 的排队容量，排满后新派单被拒收                                                            |
-| `execution.connect-timeout`                                                  | `15` 秒                                | 启动阶段等待协同连接就绪的上限                                                                                               |
-| `execution.drain-timeout`                                                    | `30` 秒                                | 停止时等待在途任务本地收尾的上限                                                                                             |
-| `execution.request-timeout`                                                  | `30` 秒                                | REST 请求超时                                                                                                                |
-| `execution.stream-idle-timeout`                                              | `1200` 秒                              | 对话流允许的最长空闲时间；`0` 表示不限制                                                                                     |
-| `execution.tool-execution-timeout`                                           | 无                                     | 单个工具调用的统一超时；不配置则由各工具自身决定                                                                             |
-| `outbox.max-entries` / `max-entry-bytes` / `max-total-bytes` / `max-retries` | `1000` / `1048576` / `16777216` / `32` | Outbox 容量与重试上限                                                                                                        |
-| `request.*`                                                                  | 见 `deploy/worker.yml`                 | 任务会话首帧的默认请求字段（模型、推理、知识库、`default-flow-id` 等）                                                       |
-| `tools.*`                                                                    | 全部关闭                               | 内置工具、媒体、技能、浏览器、子任务与 `request_user_action` 的开关与限额                                                    |
-| `health_check.port` / `host`                                                 | `0` / `127.0.0.1`                      | 端口为 `0` 时不启动健康检查端点                                                                                              |
-| `extensions.*`                                                               | `identity-validator` 必填，其余为空    | 适配器的 ESM 模块引用，格式 `路径#导出名`，省略 `#` 时取默认导出                                                             |
+| 键                                                                           | 默认值                                 | 说明                                                                                                                              |
+| ---------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `base-url`                                                                   | 必填                                   | 平台地址                                                                                                                          |
+| `workspace`                                                                  | 必填                                   | 会话工作区根目录；文件、Shell、截图与技能都在其下                                                                                 |
+| `state-dir`                                                                  | 无                                     | Outbox 落盘目录；不配置时 Outbox 仅在内存中，进程重启即丢失待补传记录。应位于 workspace 之外                                      |
+| `auth-base-url`                                                              | 空                                     | 见上节                                                                                                                            |
+| `login-path-patterns`                                                        | `/login`                               | REST 登录重定向判定使用的登录路径片段；声明后替换内置值                                                                           |
+| `collaboration-client-type`                                                  | 按认证形态推导                         | 协同握手类型：`text` / `agentbot` / `assistant`。带接入凭证时为 `assistant`，persistentToken 为 `text`，其余为 `agentbot`         |
+| `client-id` / `device-id`                                                    | 自动生成                               | 终端标识；留空时 `client-id` 取随机 UUID，`device-id` 取认证的设备标识                                                            |
+| `recovery-policy`                                                            | `auto`                                 | 任务会话断连后的恢复策略                                                                                                          |
+| `permission-policy`                                                          | `confirm`                              | 工具权限总策略                                                                                                                    |
+| `permission.rules` / `write-confirmation` / `categories`                     | 空                                     | 权限规则、写操作确认方式与分类策略，传给会话的权限门控                                                                            |
+| `approval.channel`                                                           | `platform`                             | 审批通道：平台审批为默认；`local` 需要自行提供 `extensions.approval-handler` 与 `approval-audit`，缺少适配器时写工具失败关闭      |
+| `auth.type`                                                                  | 必填                                   | `api_key` / `jwt` / `persistent_token` / `sso_ticket` / `rs256_private_key`                                                       |
+| `auth.token-secret`                                                          | 空                                     | **环境变量名**，其值才是令牌；YAML 不保存令牌本身。`persistent_token`、`sso_ticket` 之外的形式必填                                |
+| `auth.device-id`                                                             | 空                                     | persistentToken 的设备标识；留空时取顶层的 `device-id`（`sso_ticket` 仍为空时由 SDK 生成）                                        |
+| `auth.credential-file` / `auth.key-file`                                     | 无                                     | `persistent_token`、`sso_ticket` 必填：加密凭证文件与密钥文件，应位于 workspace 与 state 之外                                     |
+| `auth.principal-credential-secret`                                           | 空                                     | 可选的接入凭证环境变量名（`tyac-` 开头的主体凭证）                                                                                |
+| `auth.private-key-secret`                                                    | 空                                     | `rs256_private_key` 必填：RSA 私钥（PKCS#8 或 PKCS#1 PEM）的环境变量名；Worker 用它自签 5 分钟有效的 RS256 网关令牌，过期自动重签 |
+| `identity.worker-id`                                                         | 空                                     | 为空时需要 `extensions.worker-registrar` 向平台登记并取得身份                                                                     |
+| `identity.display-name`                                                      | 空                                     | 平台展示名；没有固定 `worker-id` 时必填                                                                                           |
+| `identity.role`                                                              | `collaboration_worker`                 | 角色                                                                                                                              |
+| `identity.abilities`                                                         | 空                                     | 能力声明；只声明已实现的能力                                                                                                      |
+| `identity.device-name`                                                       | 主机名截断到 64 字符                   | 协同握手显示的设备名                                                                                                              |
+| `identity.principal-id`                                                      | 按认证形态                             | 会话归属主体；留空时使用平台在 `connection.ready` 宣告的主体                                                                      |
+| `execution.concurrency`                                                      | `3`                                    | 同时执行的任务数；之外还有固定 128 的排队容量，排满后新派单被拒收                                                                 |
+| `execution.connect-timeout`                                                  | `15` 秒                                | 启动阶段等待协同连接就绪的上限                                                                                                    |
+| `execution.drain-timeout`                                                    | `30` 秒                                | 停止时等待在途任务本地收尾的上限                                                                                                  |
+| `execution.request-timeout`                                                  | `30` 秒                                | REST 请求超时                                                                                                                     |
+| `execution.stream-idle-timeout`                                              | `1200` 秒                              | 对话流允许的最长空闲时间；`0` 表示不限制                                                                                          |
+| `execution.tool-execution-timeout`                                           | 无                                     | 单个工具调用的统一超时；不配置则由各工具自身决定                                                                                  |
+| `outbox.max-entries` / `max-entry-bytes` / `max-total-bytes` / `max-retries` | `1000` / `1048576` / `16777216` / `32` | Outbox 容量与重试上限                                                                                                             |
+| `request.*`                                                                  | 见 `deploy/worker.yml`                 | 任务会话首帧的默认请求字段（模型、推理、知识库、`default-flow-id` 等）                                                            |
+| `tools.*`                                                                    | 全部关闭                               | 内置工具、媒体、技能、浏览器、子任务与 `request_user_action` 的开关与限额                                                         |
+| `health_check.port` / `host`                                                 | `0` / `127.0.0.1`                      | 端口为 `0` 时不启动健康检查端点                                                                                                   |
+| `extensions.*`                                                               | `identity-validator` 必填，其余为空    | 适配器的 ESM 模块引用，格式 `路径#导出名`，省略 `#` 时取默认导出                                                                  |
 
 要点：
 
@@ -159,14 +160,14 @@ systemd 样例使用 `Restart=on-failure`，因此退出码 `2` 会在 `RestartS
 
 镜像构建默认使用国内镜像源，可按网络环境用 `--build-arg` 覆盖：
 
-| 参数 | 默认值 | 用途 |
-| -------------------- | ---------------------------------------------------- | ------------------------------------------------------ |
-| `BASE_IMAGE`         | `docker.m.daocloud.io/library/node:22-bookworm-slim` | 基础镜像；境外可改为 `node:22-bookworm-slim`           |
-| `NPM_REGISTRY`       | `https://registry.npmmirror.com/`                    | npm 安装依赖的仓库；境外可改为 `https://registry.npmjs.org/` |
-| `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple` | pip 安装 `uv` 的包索引；境外可改为 `https://pypi.org/simple` |
-| `APT_MIRROR` | `mirrors.tuna.tsinghua.edu.cn` | apt 换源用的主机名；境外可改为 `deb.debian.org` |
-| `INSTALL_CHROMIUM` | `true` | 设为 `false` 时不安装 `playwright-core` 与 Chromium（见下文） |
-| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.playwright.dev` | Chromium 下载源，走官方 CDN：`cdn.npmmirror.com` 上缺少该版本无头模式需要的 `chromium-headless-shell`，不要改成它 |
+| 参数                       | 默认值                                               | 用途                                                                                                              |
+| -------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `BASE_IMAGE`               | `docker.m.daocloud.io/library/node:22-bookworm-slim` | 基础镜像；境外可改为 `node:22-bookworm-slim`                                                                      |
+| `NPM_REGISTRY`             | `https://registry.npmmirror.com/`                    | npm 安装依赖的仓库；境外可改为 `https://registry.npmjs.org/`                                                      |
+| `PIP_INDEX_URL`            | `https://pypi.tuna.tsinghua.edu.cn/simple`           | pip 安装 `uv` 的包索引；境外可改为 `https://pypi.org/simple`                                                      |
+| `APT_MIRROR`               | `mirrors.tuna.tsinghua.edu.cn`                       | apt 换源用的主机名；境外可改为 `deb.debian.org`                                                                   |
+| `INSTALL_CHROMIUM`         | `true`                                               | 设为 `false` 时不安装 `playwright-core` 与 Chromium（见下文）                                                     |
+| `PLAYWRIGHT_DOWNLOAD_HOST` | `https://cdn.playwright.dev`                         | Chromium 下载源，走官方 CDN：`cdn.npmmirror.com` 上缺少该版本无头模式需要的 `chromium-headless-shell`，不要改成它 |
 
 镜像默认自带与桌面端一致的常用工具：`git`、`node` 22、`python` 3、`rg`、`uv`（含 `uvx`），后台助理在容器里可以直接使用。默认构建参数 `INSTALL_CHROMIUM=true`，镜像同时自带 `playwright-core` 与 Chromium（与 Java、Python SDK 一致），`tools.browser.mode: headless` 开箱可用。
 
@@ -328,7 +329,7 @@ spec:
 
 - **探针语义**：`/health` 返回 200 只表示进程存活。存活探针看 HTTP 200 即可；就绪探针必须检查响应体 `connected` 字段，否则平台断连期间流量调度会误判就绪。
 - **`health_check.host` 需为 `0.0.0.0`**：容器内回环地址无法被 kubelet 探测。暴露范围由 NetworkPolicy/Service 限制。
-- **state 用 `emptyDir` 是可接受的**：Pod 重建即丢失 Outbox，但平台是任务与结果的权威，重启后靠对账恢复。若希望减少重启后的补传窗口，可为 state 使用持久卷，但同一 workerId 的卷不可被两个 Pod 同时挂载。
+- **state 用 `emptyDir` 是可接受的**：Pod 重建即丢失 Outbox 与会话目录归属记录（`session-owners.json`），但平台是任务与结果的权威，重启后靠对账恢复；丢失归属记录只影响目录位置，恢复的会话退回一会话一目录。若希望减少重启后的补传窗口，可为 state 使用持久卷，但同一 workerId 的卷不可被两个 Pod 同时挂载。
 - **目录分离**：workspace、state、加密凭证分别挂载；凭证 Secret 只读挂载到 workspace 外路径。
 
 ## 完整部署示例
@@ -382,7 +383,7 @@ extensions:
 这样配置的理由：
 
 - **非敏感配置进 YAML，敏感值只以环境变量名出现。** YAML 可以进镜像或 ConfigMap，Secret 才承载令牌。
-- **workspace 与 state 分目录。** workspace 会被模型写的文件填充，state 只保存有界的瞬态记录；分开挂载便于分别设置配额与清理策略。文件 Outbox 的每次写入都会落盘并 fsync，在 fsync 较慢的文件系统上单次写入可能达到数毫秒；对延迟敏感且能接受重启后丢失待补传结果的场景，可以不配置 `state-dir`，让 Outbox 只保存在内存中。
+- **workspace 与 state 分目录。** workspace 会被模型写的文件填充，state 只保存有界的瞬态记录和一份会话目录归属记录（`session-owners.json`，大小随执行过的会话数增长）；分开挂载便于分别设置配额与清理策略。文件 Outbox 的每次写入都会落盘并 fsync，在 fsync 较慢的文件系统上单次写入可能达到数毫秒；对延迟敏感且能接受重启后丢失待补传结果的场景，可以不配置 `state-dir`，让 Outbox 只保存在内存中。
 - **drain 取默认 30 秒。** 停机只等待本地收尾，不等待任务完成，通常不需要更长的 drain；调大它只会延长滚动更新的停机时间。
 - **健康检查监听 `0.0.0.0`。** 这是容器与 Kubernetes 环境下探针可达的前提；裸机 systemd 部署保留 `127.0.0.1`。
 - **`identity-validator` 必填。** 身份校验适配器由使用方实现，用于把平台登记的身份与本地身份治理对接。镜像自带的 `deploy/worker-extensions.mjs` 只接受与环境变量 `TAIYIFLOW_WORKER_ID` 一致的 `workerId`，生产环境应替换为自己的实现，见[数字员工](digital-worker.md)。

@@ -385,8 +385,13 @@ export class TaiyiAgent {
   clientToolGroups: Readonly<Record<string, readonly unknown[]>> = {};
   /** Worker-only: task output delivery ledger (deliver_file); undefined outside the Worker. */
   fileDelivery: FileDelivery | undefined;
-  /** Extra text sent in clientInstructions with every request; the server places it in the system prompt. */
-  extraClientInstructions: string | undefined;
+  /**
+   * Extra text sent in clientInstructions with every request; the server places it in the system
+   * prompt. A function is evaluated when each request is built, so it sees changes made since.
+   */
+  extraClientInstructions: string | (() => string) | undefined;
+  /** Worker-only: sessions bound to the same source principal share one workspace. */
+  private readonly sessionOwners = new Map<string, string>();
   /** Worker-only: connects the platform's via-client MCP servers for a flow. */
   platformMcp: PlatformMcpConnector | undefined;
   private readonly flowMetadata = new Map<string, FlowMetadata>();
@@ -628,9 +633,18 @@ export class TaiyiAgent {
     return this;
   }
 
+  /** Binds a session of `flowId` to an owner key; its workspace is then shared with the owner's other sessions. */
+  bindSessionOwner(flowId: string, sessionId: string, owner: string): void {
+    const value = owner.trim();
+    if (sessionId.trim() && value) {
+      this.sessionOwners.set(`${flowId}\0${sessionId}`, value);
+    }
+  }
+
   /** Per-session directory under the workspace root; the directory is created on demand. */
   workspaceFor(flowId: string, sessionId: string): string {
-    const digest = createHash("md5").update(`${flowId}\0${sessionId}`).digest();
+    const identity = this.sessionOwners.get(`${flowId}\0${sessionId}`) ?? sessionId;
+    const digest = createHash("md5").update(`${flowId}\0${identity}`).digest();
     digest[6] = (digest[6]! & 0x0f) | 0x30;
     digest[8] = (digest[8]! & 0x3f) | 0x80;
     const hex = digest.toString("hex");
@@ -879,11 +893,12 @@ export class TaiyiAgent {
       this.workspaceFor(flowId, session.sessionId),
       this.options.clientKind,
     );
-    if (this.extraClientInstructions !== undefined) {
-      request.clientInstructions = mergeClientInstructions(
-        request.clientInstructions,
-        this.extraClientInstructions,
-      );
+    const extra =
+      typeof this.extraClientInstructions === "function"
+        ? this.extraClientInstructions()
+        : this.extraClientInstructions;
+    if (extra !== undefined) {
+      request.clientInstructions = mergeClientInstructions(request.clientInstructions, extra);
     }
     context.lastRequest = structuredClone(request);
   }

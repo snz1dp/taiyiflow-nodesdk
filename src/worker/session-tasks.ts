@@ -18,6 +18,7 @@ import { SubtaskCapabilitySnapshot } from "./subtasks.js";
 import type { PlatformMcpConnector } from "./platform-mcp.js";
 import type { TaskControl, WorkerTaskHandler } from "./tasks.js";
 import { TaskCancelledError, TaskDetachedError, TaskTimeoutError } from "./tasks.js";
+import type { SessionOwnerStore } from "./session-owner-store.js";
 import { TaskDispatch } from "../collaboration/models.js";
 import type { ResumeRequest } from "../collaboration/models.js";
 import type { InMemoryReportOutbox } from "../tools/outbox.js";
@@ -285,6 +286,8 @@ export interface ScheduleAgent {
   readonly workspace: string;
   /** Per-session workspace directory; the task's working directory for relative paths. */
   workspaceFor?(flowId: string, sessionId: string): string;
+  /** Shares the workspace of a session with the other sessions of the same owner key. */
+  bindSessionOwner?(flowId: string, sessionId: string, owner: string): void;
   /** Worker-only task output delivery ledger (deliver_file). */
   readonly fileDelivery?: FileDelivery;
   /** Worker-only platform MCP connector; connects a flow's via-client servers. */
@@ -333,6 +336,22 @@ export interface AgentSessionTaskHandlerInit {
   readonly sameOwnerProbe?: (task: TaskDispatch) => MaybePromise<boolean | undefined>;
   /** Resolves the client MCP server configurations a dialogue subtask is allowed to use. */
   readonly mcpResolver?: SubtaskMcpResolver;
+  /** Owner key of a task's session workspace; unset keeps one directory per session. */
+  readonly sessionOwner?: (task: TaskDispatch) => string;
+  /** Keeps the owner bindings across restarts; unset keeps them in memory only. */
+  readonly sessionOwnerStore?: SessionOwnerStore;
+}
+
+/** Owner key of sessions the worker itself initiated: no source principal to share with. */
+export const WORKER_OWNED_SESSION_OWNER = "worker";
+
+/** Sessions of one source principal (a user or an agent) share a workspace; the rest are the worker's own. */
+export function sessionWorkspaceOwner(task: TaskDispatch): string {
+  const type = task.sourcePrincipalType.trim();
+  const id = task.sourcePrincipalId.trim();
+  return !type || type === WORKER_OWNED_SESSION_OWNER || !id
+    ? WORKER_OWNED_SESSION_OWNER
+    : `${type}\0${id}`;
 }
 
 interface ResumeAck {
@@ -389,6 +408,8 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
   private readonly bound: string;
   private readonly sessionPrincipalId: (() => string | undefined) | undefined;
   private readonly sameOwnerProbe: AgentSessionTaskHandlerInit["sameOwnerProbe"];
+  private readonly sessionOwner: AgentSessionTaskHandlerInit["sessionOwner"];
+  private readonly sessionOwnerStore: SessionOwnerStore | undefined;
   private readonly mcpResolver: SubtaskMcpResolver | undefined;
   private readonly sessions = new Map<string, SessionExecution>();
   private readonly resumeGates = new Map<string, Promise<void>>();
@@ -412,12 +433,30 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
     this.bound = (init.boundFlowId ?? "").trim();
     this.sessionPrincipalId = init.sessionPrincipalId;
     this.sameOwnerProbe = init.sameOwnerProbe;
+    this.sessionOwner = init.sessionOwner;
+    this.sessionOwnerStore = init.sessionOwnerStore;
+  }
+
+  private bindSessionOwner(agent: ScheduleAgent, task: TaskDispatch, sessionId: string): void {
+    if (this.sessionOwner !== undefined) {
+      const owner = this.sessionOwner(task);
+      agent.bindSessionOwner?.(task.flowId, sessionId, owner);
+      this.sessionOwnerStore?.save(task.flowId, sessionId, owner);
+    }
+  }
+
+  /** Owners bound before a restart: a resumed session finds its source user's workspace again. */
+  private restoreSessionOwners(agent: ScheduleAgent, flowId: string): void {
+    for (const [sessionId, owner] of this.sessionOwnerStore?.load(flowId) ?? []) {
+      agent.bindSessionOwner?.(flowId, sessionId, owner);
+    }
   }
 
   private agentFor(flowId: string): ScheduleAgent {
     let agent = this.agents.get(flowId);
     if (!agent) {
       agent = this.agentFactory(flowId);
+      this.restoreSessionOwners(agent, flowId);
       this.agents.set(flowId, agent);
     }
     return agent;
@@ -850,12 +889,16 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
       const key = `${task.flowId}\0${task.sessionId}`;
       let shared = this.sessions.get(key);
       if (!shared) {
+        // Bind before the first request: the session workspace is derived from the owner.
+        this.bindSessionOwner(agent, task, task.sessionId);
         shared = newExecution(agent, task.sessionId);
         this.sessions.set(key, shared);
       }
       return { execution: shared, fresh: false };
     }
-    return { execution: newExecution(agent), fresh: true };
+    const fresh = newExecution(agent);
+    this.bindSessionOwner(agent, task, fresh.session.sessionId);
+    return { execution: fresh, fresh: true };
   }
 
   private async taskChatRequest(task: TaskDispatch): Promise<ChatRequest> {
@@ -1111,6 +1154,7 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
         if (!runId) {
           return;
         }
+        this.bindSessionOwner(agent, task, task.sessionId);
         const execution = newExecution(agent, task.sessionId);
         // Only the run identity is adopted; stale call ids could re-trigger the missed-event freeze.
         execution.session.attachWaiting(runId);
@@ -1439,8 +1483,7 @@ export class AgentSessionTaskHandler implements WorkerTaskHandler {
         const result: JsonObject = {
           session_id: session.sessionId,
           run_id: session.runContext.runId ?? "",
-          text:
-            task.taskKind === "todo" ? stripThink(segments.lastText) || fullText : fullText,
+          text: task.taskKind === "todo" ? stripThink(segments.lastText) || fullText : fullText,
         };
         if (task.taskType === "schedule") {
           result["last_text"] = segments.lastText;

@@ -87,6 +87,7 @@
   - [`src/worker/cli.ts`](#srcworkerclits)
   - [`src/worker/worker.ts`](#srcworkerworkerts)
   - [`src/worker/subtasks.ts`](#srcworkersubtasksts)
+  - [`src/worker/session-owner-store.ts`](#srcworkersession-owner-storets)
 - [子路径 `taiyiflow-sdk/otel`](#子路径-taiyiflow-sdkotel)
   - [`src/otel/index.ts`](#srcotelindexts)
   - [`src/instrumentation.ts`](#srcinstrumentationts)
@@ -605,6 +606,7 @@ Validates the configuration and fills defaults; throws `ConfigurationError` on t
 - `permissionHooks: PermissionHook[]`
 - `clientToolGroups: Readonly<Record<string, readonly unknown[]>>` — Worker-only: platform MCP tools bound per server name alongside the local group.
 - `fileDelivery: FileDelivery | undefined` — Worker-only: task output delivery ledger (deliver_file); undefined outside the Worker.
+- `extraClientInstructions: string | (() => string) | undefined` — Extra text sent in clientInstructions with every request; the server places it in the system prompt. A function is evaluated when each request is built, so it sees changes made since.
 - `platformMcp: PlatformMcpConnector | undefined` — Worker-only: connects the platform's via-client MCP servers for a flow.
 - `constructor(options: AgentOptions)`
 - `notifications(): NotificationClient`
@@ -622,6 +624,7 @@ Validates the configuration and fills defaults; throws `ConfigurationError` on t
 - `onToolExecution(hook: ToolExecutionHook): this`
 - `onPermission(hook: PermissionHook): this`
 - `registerTool(name: string, handler: ToolHandler, init?: Parameters<PluginManager["register"]>[2]): this` — Registers a client tool the platform may call back on this agent.
+- `bindSessionOwner(flowId: string, sessionId: string, owner: string): void` — Binds a session of `flowId` to an owner key; its workspace is then shared with the owner's other sessions.
 - `workspaceFor(flowId: string, sessionId: string): string` — Per-session directory under the workspace root; the directory is created on demand.
 - `close(): Promise<void>` — Idempotent; interrupts every session and refuses further requests.
 - `resolveFlowId(): Promise<string>` — The configured flow, or the platform default when `flowId` was omitted.
@@ -4724,6 +4727,7 @@ Keeps only the non-think segments; an unclosed think block drops everything afte
 
 - `workspace: string`
 - `workspaceFor?(flowId: string, sessionId: string): string` — Per-session workspace directory; the task's working directory for relative paths.
+- `bindSessionOwner?(flowId: string, sessionId: string, owner: string): void` — Shares the workspace of a session with the other sessions of the same owner key.
 - `fileDelivery?: FileDelivery` — Worker-only task output delivery ledger (deliver_file).
 - `platformMcp?: PlatformMcpConnector` — Worker-only platform MCP connector; connects a flow's via-client servers.
 - `toolHooks: readonly ToolExecutionHook[]`
@@ -4766,6 +4770,24 @@ Keeps only the non-think segments; an unclosed think block drops everything afte
 - `sessionPrincipalId?: () => string | undefined` — Session-ownership principal, resolved per request; undefined keeps the platform default.
 - `sameOwnerProbe?: (task: TaskDispatch) => MaybePromise<boolean | undefined>` — Read-only proof that a todo's agent source principal belongs to this account.
 - `mcpResolver?: SubtaskMcpResolver` — Resolves the client MCP server configurations a dialogue subtask is allowed to use.
+- `sessionOwner?: (task: TaskDispatch) => string` — Owner key of a task's session workspace; unset keeps one directory per session.
+- `sessionOwnerStore?: SessionOwnerStore` — Keeps the owner bindings across restarts; unset keeps them in memory only.
+
+#### `WORKER_OWNED_SESSION_OWNER`
+
+值。
+
+Owner key of sessions the worker itself initiated: no source principal to share with.
+
+`WORKER_OWNED_SESSION_OWNER = "worker"`
+
+#### `sessionWorkspaceOwner`
+
+函数。
+
+Sessions of one source principal (a user or an agent) share a workspace; the rest are the worker's own.
+
+`function sessionWorkspaceOwner(task: TaskDispatch): string;`
 
 ### `src/worker/approvals.ts`
 
@@ -4874,6 +4896,16 @@ STORED_CREDENTIAL_REJECTED_DETAIL = "\u52A9\u7406\u767B\u5F55\u51ED\u8BC1\u5DF2\
 - `get humanAccount(): boolean`
 - `accessToken(): string`
 
+#### `PrivateKeyWorkerAuth`
+
+类。`class PrivateKeyWorkerAuth extends WorkerAuth`
+
+Self-signing gateway credential: there is nothing to exchange, so signing replaces refreshing.
+
+- `constructor(token: string, privateKey: string)`
+- `get supportsRefresh(): boolean`
+- `accessToken(): string`
+
 #### `StaticWorkerAuth`
 
 类。`class StaticWorkerAuth extends WorkerAuth`
@@ -4891,6 +4923,7 @@ Gateway credential of a worker. A generation counter tells callers whether a tok
 
 - `static apiKey(apiKey: string): WorkerAuth`
 - `static jwt(token: string): WorkerAuth`
+- `static rs256PrivateKey(token: string, privateKey: string): WorkerAuth` — Signs short-lived RS256 gateway tokens with an RSA private key, the same claims as the gateway's ApiHelper tokens (`iss` = the application token, `exp`). The token is signed once and reused; it is re-signed on use when its remaining lifetime falls below {@link PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS}, and immediately after a 401. 
 - `static persistentToken(token: string, deviceId: string, store: CredentialStore, init?: PersistentWorkerAuthInit): WorkerAuth`
 - `static ssoTicket(ticket: string, store: CredentialStore, deviceId?: string, init?: PersistentWorkerAuthInit): WorkerAuth` — Bootstraps from a one-time deploy ticket: the worker trades it for a persistent token of its own and keeps that in the store. A stored credential wins over the ticket, so the ticket is only used on first start.
 - `get generation(): number` — Increases whenever the access token may have changed.
@@ -4906,6 +4939,30 @@ Gateway credential of a worker. A generation counter tells callers whether a tok
 - `refreshAfterUnauthorized(observedGeneration: number): Promise<boolean>` — Refreshes at most once per generation: callers that saw the same rejected token share the outcome instead of each re-exchanging the persistent token.
 - `executeWithRetry<T>(operation: () => Promise<T>): Promise<T>` — Runs `operation`; a 401 triggers one refresh and one retry.
 - `close(): Promise<void>`
+
+#### `PRIVATE_KEY_ERROR`
+
+值。
+
+无说明。
+
+`PRIVATE_KEY_ERROR = "Invalid private key for rs256_private_key: expected an RSA private key in PEM form"`
+
+#### `PRIVATE_KEY_JWT_LIFETIME_SECONDS`
+
+值。
+
+Lifetime of a self-signed gateway token; the same as the backend's own gateway tokens.
+
+`PRIVATE_KEY_JWT_LIFETIME_SECONDS = 300`
+
+#### `PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS`
+
+值。
+
+A token with less than this left is re-signed on use so it cannot expire in flight.
+
+`PRIVATE_KEY_JWT_REFRESH_MARGIN_SECONDS = 60`
 
 #### `PersistentWorkerAuthInit`
 
@@ -5134,7 +5191,7 @@ In-memory record of todos this worker dispatched as the source side. Only the id
 无说明。
 
 ```ts
-WorkerAuthType: { readonly API_KEY: "api_key"; readonly JWT: "jwt"; readonly PERSISTENT_TOKEN: "persistent_token"; /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */ readonly SSO_TICKET: "sso_ticket"; }
+WorkerAuthType: { readonly API_KEY: "api_key"; readonly JWT: "jwt"; readonly PERSISTENT_TOKEN: "persistent_token"; /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */ readonly SSO_TICKET: "sso_ticket"; /** Short-lived RS256 gateway tokens signed by the worker with an RSA private key. */ readonly RS256_PRIVATE_KEY:…
 ```
 
 #### `WorkerConfig`
@@ -5226,7 +5283,8 @@ Loads the configuration, starts the worker and resolves when a stop is requested
 - `credentialFile?: string`
 - `keyFile?: string`
 - `principalCredentialSecret: string` — Environment variable that holds the optional `tyac-` principal credential.
-- `secretsFile?: string` — JSON file holding the credentials in plaintext (`token`, optional `principal-credential`); exclusive with the two `*-secret` names. Only the path is kept here, never the contents.
+- `privateKeySecret: string` — Environment variable that holds the RSA private key of `rs256_private_key`.
+- `secretsFile?: string` — JSON file holding the credentials in plaintext (`token`, optional `principal-credential` and `private-key`); exclusive with the `*-secret` names. Only the path is kept here, never the contents.
 
 #### `WorkerExecutionConfig`
 
@@ -5666,6 +5724,26 @@ Resolves the configuration of the client MCP servers a subtask may use.
 - `timeoutMs?: number`
 - `pollIntervalMs?: number`
 - `logger?: Logger`
+
+### `src/worker/session-owner-store.ts`
+
+#### `SESSION_OWNERS_FILE`
+
+值。
+
+无说明。
+
+`SESSION_OWNERS_FILE = "session-owners.json"`
+
+#### `SessionOwnerStore`
+
+类。`class SessionOwnerStore`
+
+Session owner bindings kept in the worker's state directory, so a session resumed after a restart lands in its source user's shared workspace again. A missing state directory keeps the bindings in memory only; IO failures are logged and never fail the task.
+
+- `constructor(stateDir: string | undefined, logger?: Logger)`
+- `load(flowId: string): Map<string, string>` — Session id -> owner key of the bindings persisted for `flowId`; empty when none are readable.
+- `save(flowId: string, sessionId: string, owner: string): void` — Persists the owner of a task session; a blank session id or owner, or no state dir, is a no-op.
 
 ## 子路径 `taiyiflow-sdk/otel`
 

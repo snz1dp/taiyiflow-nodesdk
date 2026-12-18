@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import { parse as parseYaml } from "yaml";
@@ -39,6 +40,8 @@ export const WorkerAuthType = {
   PERSISTENT_TOKEN: "persistent_token",
   /** One-time deploy ticket traded for a persistent token of the worker's own on first start. */
   SSO_TICKET: "sso_ticket",
+  /** Short-lived RS256 gateway tokens signed by the worker with an RSA private key. */
+  RS256_PRIVATE_KEY: "rs256_private_key",
 } as const;
 export type WorkerAuthType = (typeof WorkerAuthType)[keyof typeof WorkerAuthType];
 
@@ -51,9 +54,12 @@ export interface WorkerAuthConfig {
   readonly keyFile?: string;
   /** Environment variable that holds the optional `tyac-` principal credential. */
   readonly principalCredentialSecret: string;
+  /** Environment variable that holds the RSA private key of `rs256_private_key`. */
+  readonly privateKeySecret: string;
   /**
-   * JSON file holding the credentials in plaintext (`token`, optional `principal-credential`);
-   * exclusive with the two `*-secret` names. Only the path is kept here, never the contents.
+   * JSON file holding the credentials in plaintext (`token`, optional `principal-credential`
+   * and `private-key`); exclusive with the `*-secret` names. Only the path is kept here, never
+   * the contents.
    */
   readonly secretsFile?: string;
 }
@@ -654,6 +660,7 @@ export class WorkerConfig {
       credentialFile: optionalPath(auth["credential_file"]),
       keyFile: optionalPath(auth["key_file"]),
       principalCredentialSecret: text(auth, "principal_credential_secret"),
+      privateKeySecret: text(auth, "private_key_secret"),
       secretsFile: optionalPath(auth["secrets_file"]),
     };
     const identity = mapping(values["identity"], "identity");
@@ -757,6 +764,7 @@ export class WorkerConfig {
       const conflicting = [
         this.auth.tokenSecret ? "auth.token-secret" : "",
         this.auth.principalCredentialSecret ? "auth.principal-credential-secret" : "",
+        this.auth.privateKeySecret ? "auth.private-key-secret" : "",
       ].filter(Boolean);
       if (conflicting.length > 0) {
         throw new ConfigurationError(
@@ -801,10 +809,29 @@ export class WorkerConfig {
             : `Token is blank in auth.secrets-file: ${file}`,
         );
       }
-      auth =
-        this.auth.type === WorkerAuthType.API_KEY
-          ? WorkerAuth.apiKey(token)
-          : WorkerAuth.jwt(token);
+      if (this.auth.type === WorkerAuthType.RS256_PRIVATE_KEY) {
+        const privateKey =
+          fromFile === undefined
+            ? this.auth.privateKeySecret
+              ? (secrets[this.auth.privateKeySecret] ?? "")
+              : ""
+            : (fromFile["private-key"] ?? "");
+        if (!privateKey.trim()) {
+          throw new ConfigurationError(
+            `Secret is missing or blank: ${
+              file === undefined
+                ? this.auth.privateKeySecret || "<unset>"
+                : "'private-key' key of auth.secrets-file"
+            }`,
+          );
+        }
+        auth = WorkerAuth.rs256PrivateKey(token, privateKey);
+      } else {
+        auth =
+          this.auth.type === WorkerAuthType.API_KEY
+            ? WorkerAuth.apiKey(token)
+            : WorkerAuth.jwt(token);
+      }
     }
     if (fromFile !== undefined) {
       const credential = fromFile["principal-credential"];
@@ -824,11 +851,11 @@ export class WorkerConfig {
 
 /**
  * Reads the JSON file named by `auth.secrets-file`: `token` is required, `principal-credential`
- * is optional. Failures name the path only, never the contents.
+ * and `private-key` are optional. Failures name the path only, never the contents.
  */
 function readSecretsFile(
   file: string,
-): Readonly<Record<"token" | "principal-credential", string | undefined>> {
+): Readonly<Record<"token" | "principal-credential" | "private-key", string | undefined>> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(file, "utf8"));
@@ -852,7 +879,43 @@ function readSecretsFile(
       `auth.secrets-file "principal-credential" must be a non-blank string: ${file}`,
     );
   }
-  return { token, "principal-credential": credential as string | undefined };
+  const privateKey = values["private-key"];
+  if (privateKey !== undefined && (typeof privateKey !== "string" || !privateKey.trim())) {
+    throw new ConfigurationError(
+      `auth.secrets-file "private-key" must be a non-blank string: ${file}`,
+    );
+  }
+  return {
+    token,
+    "principal-credential": credential as string | undefined,
+    "private-key": privateKey as string | undefined,
+  };
+}
+
+/** The workspace instructions shipped next to worker.yml replace the workspace root copy. */
+function installWorkspaceInstructions(configDir: string, workspace: string): void {
+  const source = path.join(configDir, "AGENTS.md");
+  let isFile = false;
+  try {
+    isFile = statSync(source).isFile();
+  } catch {
+    // Nothing was shipped: the workspace keeps its own file.
+  }
+  if (!isFile) {
+    return;
+  }
+  mkdirSync(workspace, { recursive: true });
+  const temporary = path.join(workspace, `.AGENTS.md.${randomUUID()}.tmp`);
+  try {
+    copyFileSync(source, temporary);
+    renameSync(temporary, path.join(workspace, "AGENTS.md"));
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // The rename already consumed the temporary file.
+    }
+  }
 }
 
 export interface WorkerExtensions {
@@ -1058,6 +1121,7 @@ export async function runWorker(
   init: RunWorkerInit = {},
 ): Promise<"signal" | "offline"> {
   const config = await WorkerConfig.load(configPath);
+  installWorkspaceInstructions(path.dirname(configPath), config.workspace);
   const extensions = await loadWorkerExtensions(config, init.load);
   const worker = buildWorker(config, extensions, init.secrets);
   const health = config.healthCheck.port

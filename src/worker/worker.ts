@@ -70,7 +70,8 @@ import {
   type WorkerRegistrar,
 } from "./identity.js";
 import { TaskResultReconciler, TodoDispatchRegistry } from "./reconc.js";
-import { AgentSessionTaskHandler } from "./session-tasks.js";
+import { AgentSessionTaskHandler, sessionWorkspaceOwner } from "./session-tasks.js";
+import { SessionOwnerStore } from "./session-owner-store.js";
 import {
   SUBTASK_TASK_KIND,
   SubtaskOrchestrator,
@@ -620,6 +621,10 @@ export class DigitalWorker {
       sessionPrincipalId: () => this.sessionPrincipalId(),
       sameOwnerProbe: (task) => this.sameOwnerProbe(task),
       mcpResolver: init.subtaskMcpResolver,
+      sessionOwner: sessionWorkspaceOwner,
+      sessionOwnerStore: init.stateDir
+        ? new SessionOwnerStore(init.stateDir, this.logger)
+        : undefined,
       logger: this.logger,
     });
     this.reconciler = new TaskResultReconciler(
@@ -645,6 +650,17 @@ export class DigitalWorker {
     return this.runtime.state;
   }
 
+  /** The main workspace root AGENTS.md, read for every request so an edit applies without a restart. */
+  private workspaceInstructions(): string {
+    let instructions: string;
+    try {
+      instructions = readFileSync(path.join(this.workspace, "AGENTS.md"), "utf8").trim();
+    } catch {
+      return DELIVER_PROMPT_HINT;
+    }
+    return instructions ? `${instructions}\n\n${DELIVER_PROMPT_HINT}` : DELIVER_PROMPT_HINT;
+  }
+
   private createAgent(flowId: string): TaiyiAgent {
     const skills = this.skillsOptions();
     const agent = new TaiyiAgent({
@@ -664,7 +680,7 @@ export class DigitalWorker {
     delivery.register(agent.plugins);
     agent.onToolExecution(delivery);
     agent.fileDelivery = delivery;
-    agent.extraClientInstructions = DELIVER_PROMPT_HINT;
+    agent.extraClientInstructions = () => this.workspaceInstructions();
     if (this.mcp) {
       agent.platformMcp = new PlatformMcpConnector(agent.mcpServers, {
         workspace: this.workspace,

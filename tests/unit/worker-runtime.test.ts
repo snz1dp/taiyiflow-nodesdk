@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -6,14 +6,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CollaborationPlugin } from "../../src/collaboration/client.js";
 import { ConfiguredIdentityValidator } from "../../src/worker/identity.js";
+import { DELIVER_PROMPT_HINT } from "../../src/plugins/delivery.js";
 import { TaskDispatch } from "../../src/collaboration/models.js";
 import {
   ApiError,
+  ChatRequest,
   ConfigurationError,
   DigitalWorker,
   PlatformTaskReporter,
   RequestTimeoutError,
   TaskExecutionState,
+  TaiyiAgent,
   TaskExecutor,
   WorkerAuth,
   WorkerIdentity,
@@ -23,6 +26,7 @@ import {
   type WorkerTaskHandler,
 } from "../../src/index.js";
 import type { JsonValue } from "../../src/transport/json.js";
+import { startApi, replyJson, type Api } from "../support/api.js";
 
 class Handler implements WorkerTaskHandler {
   result: JsonValue;
@@ -180,6 +184,7 @@ function deferred<T = void>() {
 const jsonHeaders = { headers: { "Content-Type": "application/json" } };
 const temporary: string[] = [];
 const workers: DigitalWorker[] = [];
+const apis: Api[] = [];
 
 function workspace(): string {
   const directory = mkdtempSync(path.join(tmpdir(), "ty-worker-runtime-"));
@@ -210,6 +215,9 @@ async function until(condition: () => boolean): Promise<void> {
 afterEach(async () => {
   for (const created of workers.splice(0)) {
     await created.close();
+  }
+  for (const api of apis.splice(0)) {
+    await api.close();
   }
   for (const directory of temporary.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
@@ -282,6 +290,37 @@ describe("WorkerRuntime", () => {
 });
 
 describe("DigitalWorker", () => {
+  it("leads every request with the main workspace AGENTS.md as it reads at request time", async () => {
+    const root = workspace();
+    // The agent's builtin tools read the flow metadata from the platform; nothing else is fetched.
+    const api = await startApi({ default: replyJson({}) });
+    apis.push(api);
+    const created = worker({ workspace: root, baseUrl: api.url });
+    const agents = created as unknown as { createAgent(flowId: string): TaiyiAgent };
+    // One flow keeps one cached agent, as the session task handler does.
+    const agent = agents.createAgent("flow-1");
+    const session = agent.createSession({ sessionId: "session-1" });
+    const instructionsOfNextRequest = async (): Promise<unknown> => {
+      const request = ChatRequest.fromWire({ input_value: "hello", session_id: "session-1" });
+      session.runContext.begin(request);
+      await agent.prepareToolSupply(session, request);
+      return request.clientInstructions;
+    };
+
+    expect(await instructionsOfNextRequest()).toBe(DELIVER_PROMPT_HINT);
+
+    writeFileSync(path.join(root, "AGENTS.md"), "  workspace\n");
+    expect(await instructionsOfNextRequest()).toBe(`workspace\n\n${DELIVER_PROMPT_HINT}`);
+
+    // An edit between two requests of the same flow reaches the second request without a restart.
+    writeFileSync(path.join(root, "AGENTS.md"), "revised\n");
+    expect(await instructionsOfNextRequest()).toBe(`revised\n\n${DELIVER_PROMPT_HINT}`);
+
+    writeFileSync(path.join(root, "AGENTS.md"), "   ");
+    expect(await instructionsOfNextRequest()).toBe(DELIVER_PROMPT_HINT);
+    await agent.close();
+  });
+
   it("routes a custom handler, validates the identity and finishes online", async () => {
     const collaboration = new FakeCollaboration();
     const handler = new Handler({ custom: true });

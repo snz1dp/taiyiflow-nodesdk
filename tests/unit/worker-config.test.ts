@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +16,8 @@ import {
   createJsonLogger,
   loadWorkerExtensions,
   PermissionDecision,
+  PRIVATE_KEY_ERROR,
+  PrivateKeyWorkerAuth,
   resolveConfigPath,
   resolveRequestDefaults,
   runWorker,
@@ -249,7 +252,13 @@ collaboration-client-type: assistant
     expect(parsed.permissionPolicy).toBe("auto");
     expect(parsed.approvalChannel).toBe("local");
     expect(parsed.collaborationClientType).toBe("assistant");
-    expect(Object.values(WorkerAuthType)).toEqual(["api_key", "jwt", "persistent_token", "sso_ticket"]);
+    expect(Object.values(WorkerAuthType)).toEqual([
+      "api_key",
+      "jwt",
+      "persistent_token",
+      "sso_ticket",
+      "rs256_private_key",
+    ]);
     expect(Object.values(WorkerRole)).toEqual(["collaboration_worker", "primary_cli"]);
   });
 
@@ -494,7 +503,9 @@ describe("WorkerConfig.createAuth", () => {
   it("requires the encrypted credential files for a deploy ticket and falls back to the worker device ID", () => {
     const directory = workspace();
     const files = `  credential_file: ${directory}/secure/credentials.enc\n  key_file: ${directory}/secure/credentials.bin`;
-    const ticket = source(`  type: sso_ticket\n  token_secret: TEST_TOKEN\n${files}`).createAuth(secrets);
+    const ticket = source(`  type: sso_ticket\n  token_secret: TEST_TOKEN\n${files}`).createAuth(
+      secrets,
+    );
     // 配置里没有 device_id 时由 Worker 自己生成
     expect(ticket.deviceId).toMatch(/^[0-9a-f]{32}$/);
     expect(ticket.humanAccount).toBe(true);
@@ -567,6 +578,7 @@ auth:
       const cases = [
         `  token_secret: TEST_TOKEN\n  secrets_file: ${file}`,
         `  principal_credential_secret: TYAC\n  secrets_file: ${file}`,
+        `  private_key_secret: TAIYI_PRIVATE_KEY\n  secrets_file: ${file}`,
       ];
       for (const source of cases) {
         const error = (() => {
@@ -587,6 +599,9 @@ auth:
       );
       expect(() => fromFile(cases[1]!).createAuth({})).toThrow(
         /auth\.secrets-file cannot be combined with auth\.principal-credential-secret/,
+      );
+      expect(() => fromFile(cases[2]!).createAuth({})).toThrow(
+        /auth\.secrets-file cannot be combined with auth\.private-key-secret/,
       );
     });
 
@@ -650,7 +665,10 @@ describe("exported deploy configuration", () => {
     const secretsFile = path.join(dir, "taiyiflow-worker.secrets.json");
     const ticket = "one-time-ticket";
     const credential = "tyac-export-sample";
-    writeFileSync(secretsFile, JSON.stringify({ token: ticket, "principal-credential": credential }));
+    writeFileSync(
+      secretsFile,
+      JSON.stringify({ token: ticket, "principal-credential": credential }),
+    );
     const file = path.join(dir, "worker.yml");
     writeFileSync(
       file,
@@ -1099,6 +1117,130 @@ extensions:
     expect(messages).toContain("Worker stopping: signal received");
     expect(messages.some((message) => message.startsWith("Worker stopped"))).toBe(true);
     await expect(fetch(`http://127.0.0.1:${port}/health`)).rejects.toThrow();
+  });
+
+  it("installs the AGENTS.md shipped next to the configuration into the workspace root", async () => {
+    const directory = workspace();
+    const workspaceDir = path.join(directory, "workspace");
+    writeFileSync(
+      path.join(directory, "worker.yml"),
+      `base_url: http://127.0.0.1:1
+auth:
+  type: api_key
+  token-secret: TEST_TOKEN
+identity:
+  worker-id: worker-1
+  display-name: Worker
+workspace: ${workspaceDir}
+extensions:
+  identity-validator: ext#validator
+`,
+    );
+    const stop = new AbortController();
+    const run = runWorker(path.join(directory, "worker.yml"), {
+      secrets,
+      signal: stop.signal,
+      load: loader(VALIDATOR),
+      logger: createJsonLogger("error", () => undefined),
+    });
+    // 没有随配置提供的 AGENTS.md：主工作区保持原样
+    const stopTimer = setTimeout(() => stop.abort(), 150);
+    await run;
+    clearTimeout(stopTimer);
+    expect(existsSync(path.join(workspaceDir, "AGENTS.md"))).toBe(false);
+
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(path.join(workspaceDir, "AGENTS.md"), "old");
+    writeFileSync(path.join(directory, "AGENTS.md"), "新指令\n");
+    const second = new AbortController();
+    const secondTimer = setTimeout(() => second.abort(), 150);
+    await runWorker(path.join(directory, "worker.yml"), {
+      secrets,
+      signal: second.signal,
+      load: loader(VALIDATOR),
+      logger: createJsonLogger("error", () => undefined),
+    });
+    clearTimeout(secondTimer);
+    expect(readFileSync(path.join(workspaceDir, "AGENTS.md"), "utf8")).toBe("新指令\n");
+  });
+});
+
+describe("rs256_private_key auth", () => {
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privateKey = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const source = (auth: string): WorkerConfig =>
+    parse(`base_url: https://taiyi.test\nauth:\n  type: rs256_private_key\n${auth}`);
+  const claims = (token: string): Record<string, unknown> =>
+    JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8"));
+
+  it("binds the token and the private key from the environment variables they name", () => {
+    const config = source(
+      "  token_secret: TAIYI_APP_TOKEN\n  private_key_secret: TAIYI_PRIVATE_KEY",
+    );
+    expect(config.auth.type).toBe(WorkerAuthType.RS256_PRIVATE_KEY);
+    expect(config.auth.privateKeySecret).toBe("TAIYI_PRIVATE_KEY");
+    expect(JSON.stringify(config)).not.toContain("PRIVATE KEY");
+
+    const created = config.createAuth({
+      TAIYI_APP_TOKEN: "app-token-1",
+      TAIYI_PRIVATE_KEY: privateKey,
+    });
+    expect(created).toBeInstanceOf(PrivateKeyWorkerAuth);
+    expect(claims(created.accessToken())).toEqual({
+      iss: "app-token-1",
+      exp: expect.any(Number),
+    });
+    expect(() => config.createAuth({ TAIYI_PRIVATE_KEY: privateKey })).toThrow(
+      "Secret is missing or blank: TAIYI_APP_TOKEN",
+    );
+    expect(() => config.createAuth({ TAIYI_APP_TOKEN: "t" })).toThrow(
+      "Secret is missing or blank: TAIYI_PRIVATE_KEY",
+    );
+    // 未声明 auth.private-key-secret 时报错点名这个字段
+    const unnamed = source("  token_secret: TAIYI_APP_TOKEN");
+    expect(() => unnamed.createAuth({ TAIYI_APP_TOKEN: "t" })).toThrow(
+      "Secret is missing or blank: <unset>",
+    );
+    expect(
+      JSON.stringify(config.createAuth({ TAIYI_APP_TOKEN: "t", TAIYI_PRIVATE_KEY: privateKey })),
+    ).not.toContain("PRIVATE KEY");
+  });
+
+  it("reads the private key from auth.secrets-file and names only the key and the path", () => {
+    const dir = workspace();
+    const file = path.join(dir, "taiyiflow-worker.secrets.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        token: "file-token",
+        "private-key": privateKey.replace(/\n/g, "\\n"),
+        "principal-credential": "tyac-file",
+      }),
+    );
+    const created = source(`  secrets_file: ${file}`).createAuth({ TEST_TOKEN: "env-token" });
+    expect(claims(created.accessToken())["iss"]).toBe("file-token");
+    expect(created.principalCredential).toBe("tyac-file");
+    expect(created.humanAccount).toBe(false);
+
+    const noKey = path.join(dir, "no-key.json");
+    writeFileSync(noKey, '{"token":"file-token"}');
+    expect(() => source(`  secrets_file: ${noKey}`).createAuth({})).toThrow(
+      "Secret is missing or blank: 'private-key' key of auth.secrets-file",
+    );
+    const notText = path.join(dir, "not-text.json");
+    writeFileSync(notText, '{"token":"file-token","private-key":42}');
+    expect(() => source(`  secrets_file: ${notText}`).createAuth({})).toThrow(
+      /auth\.secrets-file "private-key" must be a non-blank string/,
+    );
+    const unusable = path.join(dir, "unusable.json");
+    writeFileSync(unusable, JSON.stringify({ token: "file-token", "private-key": "sk-not-a-key" }));
+    let message = "";
+    try {
+      source(`  secrets_file: ${unusable}`).createAuth({});
+    } catch (caught) {
+      message = (caught as Error).message;
+    }
+    expect(message).toBe(PRIVATE_KEY_ERROR);
   });
 });
 

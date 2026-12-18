@@ -227,17 +227,18 @@ sequenceDiagram
 
 ## 认证形态与凭证存储
 
-| 形态               | `auth.type`        | 构造方式                                             | 自动刷新           | 握手缺省 `client-type` | 适用场景                    |
-| ------------------ | ------------------ | ---------------------------------------------------- | ------------------ | ---------------------- | --------------------------- |
-| API Key            | `api_key`          | `WorkerAuth.apiKey(token)`                           | 否                 | `agentbot`             | 服务账号后台 Worker，最常用 |
-| JWT                | `jwt`              | `WorkerAuth.jwt(token)`                              | 否                 | `agentbot`             | 已有 JWT 签发体系           |
-| persistentToken    | `persistent_token` | `WorkerAuth.persistentToken(token, deviceId, store)` | 是，401 后换牌一次 | `text`                 | 以真人账号身份运行          |
-| 接入凭证（可叠加） | 不改变 `auth.type` | `auth.withPrincipalCredential(credential)`           | 否，需更换后重启   | `assistant`            | 以助理或智能体主体身份运行  |
-| 部署票据           | `sso_ticket`       | `WorkerAuth.ssoTicket(ticket, store, deviceId?)`     | 是，401 后换牌一次 | `text`                 | 桌面端导出的部署配置         |
+| 形态               | `auth.type`         | 构造方式                                             | 自动刷新                        | 握手缺省 `client-type` | 适用场景                    |
+| ------------------ | ------------------- | ---------------------------------------------------- | ------------------------------- | ---------------------- | --------------------------- |
+| API Key            | `api_key`           | `WorkerAuth.apiKey(token)`                           | 否                              | `agentbot`             | 服务账号后台 Worker，最常用 |
+| JWT                | `jwt`               | `WorkerAuth.jwt(token)`                              | 否                              | `agentbot`             | 已有 JWT 签发体系           |
+| persistentToken    | `persistent_token`  | `WorkerAuth.persistentToken(token, deviceId, store)` | 是，401 后换牌一次              | `text`                 | 以真人账号身份运行          |
+| 接入凭证（可叠加） | 不改变 `auth.type`  | `auth.withPrincipalCredential(credential)`           | 否，需更换后重启                | `assistant`            | 以助理或智能体主体身份运行  |
+| 部署票据           | `sso_ticket`        | `WorkerAuth.ssoTicket(ticket, store, deviceId?)`     | 是，401 后换牌一次              | `text`                 | 桌面端导出的部署配置        |
+| 私钥自签           | `rs256_private_key` | `WorkerAuth.rs256PrivateKey(token, privateKey)`      | 是，剩余不足 60 秒或 401 后重签 | `agentbot`             | 智能体机器人后台部署        |
 
 `persistent_token` 可以与 `tyac-` 接入凭证叠加。叠加后握手缺省 `client-type` 为 `assistant`（不再是 `text`），`human_account` 判定让位于主体声明：带接入凭证的 persistentToken Worker 自报 `assistant` 不会被拒绝。单独使用（未叠加）的 persistentToken 仍按真人账号处理。
 
-YAML 配置里写的都是**环境变量名**或**凭证文件的路径**，不是凭证本身：默认由 `auth.token-secret` / `auth.principal-credential-secret` 指向环境变量；也可以用 `auth.secrets-file` 指向一个 JSON 文件（见[凭证文件：`auth.secrets-file`](#凭证文件-auth-secrets-file)），两者互斥。直接构造 `DigitalWorker` 时由你读出凭证后传入。
+YAML 配置里写的都是**环境变量名**或**凭证文件的路径**，不是凭证本身：默认由 `auth.token-secret` / `auth.principal-credential-secret` / `auth.private-key-secret` 指向环境变量；也可以用 `auth.secrets-file` 指向一个 JSON 文件（见[凭证文件：`auth.secrets-file`](#凭证文件-auth-secrets-file)），两者互斥。直接构造 `DigitalWorker` 时由你读出凭证后传入。
 
 ### persistentToken 换牌
 
@@ -525,18 +526,18 @@ outbox:
 
 ### 顶层键
 
-| 键                                                                                                                             | 默认值         | 说明                                                                         |
-| ------------------------------------------------------------------------------------------------------------------------------ | -------------- | ---------------------------------------------------------------------------- |
-| `base-url`                                                                                                                     | 必填           | 平台地址，同时是 REST、对话与协同连接的基址                                  |
-| `workspace`                                                                                                                    | 必填           | 工作目录，File/Search 等工具的根边界                                         |
-| `state-dir`                                                                                                                    | 无             | Outbox 落盘目录；不配置时 Outbox 仅在内存中，重启即丢失                      |
-| `client-id` / `device-id`                                                                                                      | 空             | 终端标识；`client-id` 缺省生成随机 UUID，`device-id` 缺省取认证形态的设备 ID |
-| `auth-base-url`                                                                                                                | `<base-url 源站>/xeai` | persistentToken 换牌基址，须写到 `/xeai`                                        |
-| `login-path-patterns`                                                                                                          | `[/login]`     | 登录重定向识别用的路径片段                                                   |
-| `collaboration-client-type`                                                                                                    | 按认证形态推导 | 协同握手自报的 `text`/`agentbot`/`assistant`                                 |
-| `recovery-policy`                                                                                                              | `auto`         | 会话恢复策略，`auto`/`manual`                                                |
-| `permission-policy`                                                                                                            | `confirm`      | 基础权限策略，`readonly`/`confirm`/`auto`                                    |
-| `auth` / `identity` / `permission` / `approval` / `request` / `execution` / `tools` / `extensions` / `health_check` / `outbox` | —              | 见下表                                                                       |
+| 键                                                                                                                             | 默认值                 | 说明                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ---------------------------------------------------------------------------- |
+| `base-url`                                                                                                                     | 必填                   | 平台地址，同时是 REST、对话与协同连接的基址                                  |
+| `workspace`                                                                                                                    | 必填                   | 工作目录，File/Search 等工具的根边界                                         |
+| `state-dir`                                                                                                                    | 无                     | Outbox 落盘目录；不配置时 Outbox 仅在内存中，重启即丢失                      |
+| `client-id` / `device-id`                                                                                                      | 空                     | 终端标识；`client-id` 缺省生成随机 UUID，`device-id` 缺省取认证形态的设备 ID |
+| `auth-base-url`                                                                                                                | `<base-url 源站>/xeai` | persistentToken 换牌基址，须写到 `/xeai`                                     |
+| `login-path-patterns`                                                                                                          | `[/login]`             | 登录重定向识别用的路径片段                                                   |
+| `collaboration-client-type`                                                                                                    | 按认证形态推导         | 协同握手自报的 `text`/`agentbot`/`assistant`                                 |
+| `recovery-policy`                                                                                                              | `auto`                 | 会话恢复策略，`auto`/`manual`                                                |
+| `permission-policy`                                                                                                            | `confirm`              | 基础权限策略，`readonly`/`confirm`/`auto`                                    |
+| `auth` / `identity` / `permission` / `approval` / `request` / `execution` / `tools` / `extensions` / `health_check` / `outbox` | —                      | 见下表                                                                       |
 
 Node SDK 不支持 `service-base-url`：工具结果一律经 `base-url` 回报，写了该键会直接报错，而不是被忽略。
 
@@ -577,7 +578,7 @@ Node SDK 不支持 `service-base-url`：工具结果一律经 `base-url` 回报�
 - `image-generation` 取 `auto`/`on`/`off`；`on`、`off` 必须加引号，否则 YAML 会解析为布尔值导致配置报错。
 - `default-flow-id` 只在派单 payload 缺 `flow_id` 时使用，不进入对话请求。
 
-以下 Python SDK 配置项在 Node SDK 中不受支持，写了会直接报错：`service-base-url`、`request.client-type`、`request.instruction-directories`（指令文件请作为会话输入传入）。其余未识别的键不会报错，也不会生效，配置后应对照上表逐项检查。
+以下 Python SDK 配置项在 Node SDK 中不受支持，写了会直接报错：`service-base-url`、`request.client-type`、`request.instruction-directories`（Worker 只读取主工作区根目录下的 `AGENTS.md`，见[工作区指令与会话目录](#工作区指令与会话目录)；其他指令文件请作为会话输入传入）。其余未识别的键不会报错，也不会生效，配置后应对照上表逐项检查。
 
 ## 受控子任务
 
@@ -659,11 +660,16 @@ auth:
 }
 ```
 
-- 文件是 JSON 对象：`token` 必填，对应 `auth.token-secret` 指向的值（`sso_ticket` 形态下是一次性部署票据）；`principal-credential` 可选，对应 `auth.principal-credential-secret` 指向的值，仍须以 `tyac-` 开头（大小写不敏感）。
-- `auth.secrets-file` 不能与 `auth.token-secret`、`auth.principal-credential-secret` 同时出现；文件不存在、无法读取、不是合法 JSON 对象或缺少 `token` 时启动失败。这些报错只包含字段名与文件路径，不包含文件内容。
+- 文件是 JSON 对象：`token` 必填，对应 `auth.token-secret` 指向的值（`sso_ticket` 形态下是一次性部署票据，`rs256_private_key` 形态下是应用令牌）；`principal-credential` 可选，对应 `auth.principal-credential-secret` 指向的值，仍须以 `tyac-` 开头（大小写不敏感）；`private-key` 可选，对应 `auth.private-key-secret` 指向的值（`rs256_private_key` 形态必填），是 RSA 私钥的 PEM 文本，换行可以写成 `\n`。
+- `auth.secrets-file` 不能与 `auth.token-secret`、`auth.principal-credential-secret`、`auth.private-key-secret` 同时出现；文件不存在、无法读取、不是合法 JSON 对象或缺少 `token` 时启动失败。这些报错只包含字段名与文件路径，不包含文件内容。
 - 凭证文件含明文，权限应收紧到运行用户（如 `0600`）。SDK 不修改它的权限。
 - 它与 `auth.credential-file` 不是一回事：后者是 SDK 自己维护的加密凭证存储（persistentToken 与部署票据必填），前者是部署方提供的明文凭证。
 - 相对路径按当前工作目录解析，建议写绝对路径。文件内容不做任何变量展开。
+
+### 工作区指令与会话目录
+
+- **工作区指令**：Worker 启动时，如果配置文件（`worker.yml`）所在目录里有 `AGENTS.md`，会把它复制到主工作区根目录（覆盖同名文件）；没有则保持主工作区原样。每次发起对话时，Worker 读取主工作区根目录的 `AGENTS.md`，作为客户端指令随请求发送，由平台放入系统提示词。
+- **会话目录**：任务会话的文件目录仍位于主工作区之下。同一来源身份（同一用户，或同一智能体主体）的会话共用一个子目录，便于跨会话延续同一批文件；Worker 自己发起的任务（定时任务、没有来源身份的任务）固定使用一个专属目录；其他 SDK 调用方创建的会话仍一会话一目录。目录名不包含来源标识。配置 `state-dir` 时，会话与来源身份的对应关系保存在 `<state-dir>/session-owners.json`，Worker 重启后恢复的会话仍落在同一来源身份的目录；不配置时该对应关系只在内存中，重启后恢复的会话退回一会话一目录。
 
 ### 会话归属主体
 
