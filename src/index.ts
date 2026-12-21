@@ -206,6 +206,20 @@ export {
 } from "./tools/dispatch.js";
 
 export {
+  CodeModeError,
+  CodeModeToolClient,
+  resolveCodeModeEnabled,
+  RUN_CODE_TOOL_NAME,
+  type CodeModeOverride,
+  type CodeModeServerTool,
+  type CodeModeSubCall,
+  type CodeModeSubCallReport,
+  type CodeModeToolCallRequest,
+  type CodeModeToolListRequest,
+} from "./tools/code-mode.js";
+export { CodeModePlugin, type CodeModePluginInit } from "./plugins/code-mode.js";
+
+export {
   ReportStatus,
   TOOL_RESULT_PATH,
   ToolResultReporter,

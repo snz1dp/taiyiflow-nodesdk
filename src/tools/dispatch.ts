@@ -27,6 +27,11 @@ export interface DispatchOptions {
   readonly toolHooks?: readonly ToolExecutionHook[];
   readonly permissionHooks?: readonly PermissionHook[];
   readonly signal?: AbortSignal;
+  /**
+   * The confirmation was already granted to an enclosing call (a `run_code` script), so an
+   * `ask` decision resolves to `allow`; `deny` decisions still apply.
+   */
+  readonly preApproved?: boolean;
 }
 
 /**
@@ -105,7 +110,13 @@ export class ToolDispatcher {
 
     let permission: Approval;
     try {
-      permission = await this.checkPermission(context.sessionId, call, permissionHooks, options.signal);
+      permission = await this.checkPermission(
+        context.sessionId,
+        call,
+        permissionHooks,
+        options.signal,
+        options.preApproved === true,
+      );
     } catch (error) {
       if (error instanceof ApprovalSuspendedError) {
         return ToolResult.suspended(call.id, {
@@ -168,6 +179,7 @@ export class ToolDispatcher {
     call: ToolCall,
     hooks: readonly PermissionHook[],
     signal: AbortSignal | undefined,
+    preApproved = false,
   ): Promise<Approval> {
     const timeoutMs = this.permissionTimeoutMs;
     if (!this.init.permissionHook) {
@@ -176,6 +188,7 @@ export class ToolDispatcher {
         call,
         { decision: policyDecision(this.init.permissionPolicy ?? "confirm", call.name) },
         signal,
+        preApproved,
       );
       if (approval.decision === PermissionDecision.DENY) {
         return approval;
@@ -188,7 +201,9 @@ export class ToolDispatcher {
         // Hooks exposing `evaluate` keep the deny reason; plain hooks only return a decision.
         decision = normalizeDecision(
           await withinTimeout(
-            Promise.resolve(hook.evaluate ? hook.evaluate(sessionId, call) : hook.onPermission(sessionId, call)),
+            Promise.resolve(
+              hook.evaluate ? hook.evaluate(sessionId, call) : hook.onPermission(sessionId, call),
+            ),
             timeoutMs,
           ),
         );
@@ -203,7 +218,7 @@ export class ToolDispatcher {
             : `Permission check failed: ${redact(error)}`,
         };
       }
-      const approval = await this.applyDecision(sessionId, call, decision, signal);
+      const approval = await this.applyDecision(sessionId, call, decision, signal, preApproved);
       if (approval.decision === PermissionDecision.DENY) {
         return approval;
       }
@@ -216,6 +231,7 @@ export class ToolDispatcher {
     call: ToolCall,
     decision: PermissionResult,
     signal: AbortSignal | undefined,
+    preApproved = false,
   ): Promise<Approval> {
     if (decision.decision === PermissionDecision.DENY) {
       return {
@@ -223,7 +239,7 @@ export class ToolDispatcher {
         reason: decision.reason ?? "Permission denied by hook",
       };
     }
-    if (decision.decision === PermissionDecision.ALLOW) {
+    if (decision.decision === PermissionDecision.ALLOW || preApproved) {
       return { decision: PermissionDecision.ALLOW };
     }
     try {

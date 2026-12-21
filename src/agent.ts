@@ -24,11 +24,25 @@ import { SkillManager } from "./skills/manager.js";
 import { SkillQuery, SkillSelection, validateSkillPackagePayloads } from "./skills/models.js";
 import type { SkillSupplier } from "./skills/supplier.js";
 import { SkillTools } from "./skills/tools.js";
-import { PluginManager, type ToolHandler } from "./plugins/manager.js";
+import { PluginManager, type ToolExecutionContext, type ToolHandler } from "./plugins/manager.js";
 import { BrowserSettings, type BrowserSettingsInput } from "./browser/settings.js";
 import { type BrowserRuntime, registerBrowserTools } from "./browser/runtime.js";
 import { RequestUserActionPlugin, type UserInteractionHandler } from "./plugins/interaction.js";
 import { MediaUnderstandingPlugin } from "./plugins/media.js";
+import { CodeModePlugin } from "./plugins/code-mode.js";
+import {
+  appendCodeModeInstructions,
+  buildCodeModeInstructions,
+  CodeModeToolClient,
+  codeModeAvailableTools,
+  codeModeToolDefinitions,
+  filterCodeModeDirectTools,
+  resolveCodeModeEnabled,
+  runCodeToolDefinition,
+  RUN_CODE_TOOL_NAME,
+  stringList,
+  type CodeModeServerTool,
+} from "./tools/code-mode.js";
 import { PermissionGate } from "./security/gate.js";
 import type { FileDelivery } from "./plugins/delivery.js";
 import type { PlatformMcpConnector } from "./worker/platform-mcp.js";
@@ -149,6 +163,12 @@ export interface AgentOptions {
   readonly userInteractionHandler?: UserInteractionHandler;
   /** Registers `request_user_action`, which suspends the run until the user acts; off by default. */
   readonly enableRequestUserAction?: boolean;
+  /**
+   * Enables code mode for agent requests: the model then orchestrates the tools through
+   * `run_code` scripts instead of calling them directly. Defaults to `false`; a session
+   * overrides it with `codeModeOverride`.
+   */
+  readonly codeModeEnabled?: boolean;
   /**
    * Registers the `taiyiflow-in-chrome__` Chromium tools; absent or `disabled` registers none.
    * The tools need the optional peer dependency `playwright-core` when first used.
@@ -312,6 +332,7 @@ export function resolveAgentOptions(options: AgentOptions): ResolvedAgentOptions
     enableBuiltinTools: options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
     enableMediaTools:
       options.enableMediaTools ?? options.enableBuiltinTools ?? AGENT_DEFAULTS.enableBuiltinTools,
+    codeModeEnabled: options.codeModeEnabled ?? false,
     shellCommandTimeoutMs,
     workspace: path.resolve(workspaceRoot),
     browser: options.browser ? BrowserSettings.of(options.browser) : undefined,
@@ -349,6 +370,8 @@ export class TaiyiAgent {
   private readonly accessToken: () => string | Promise<string>;
   readonly plugins: PluginManager;
   readonly tools: ToolDispatcher;
+  /** Internal: the server routes code mode uses. */
+  private readonly codeMode: CodeModeToolClient;
   /** Present only when browser tools were registered. */
   readonly browserRuntime: BrowserRuntime | undefined;
   readonly outbox: InMemoryReportOutbox;
@@ -465,6 +488,12 @@ export class TaiyiAgent {
         ),
       permissionTimeoutMs: resolved.permissionTimeoutMs,
       telemetry: resolved.telemetry,
+    });
+    this.codeMode = new CodeModeToolClient(this.rest);
+    CodeModePlugin.register(this.plugins, {
+      client: this.codeMode,
+      clientToolGroups: () => this.clientToolGroups,
+      logger: resolved.logger,
     });
     this.outbox =
       resolved.outbox ??
@@ -817,10 +846,13 @@ export class TaiyiAgent {
         request.agentAutoLoopMaxRounds = rounds;
       }
     }
-    const metadata =
-      this.plugins.definitions.length > 0 ? await this.getFlowMetadata(flowId) : undefined;
+    const metadata = this.plugins.definitions.some(
+      (definition) => definition.name !== RUN_CODE_TOOL_NAME,
+    )
+      ? await this.getFlowMetadata(flowId)
+      : undefined;
     const allowedTools = requestToolNames(request);
-    const supply =
+    let supply =
       request.availableTools === undefined
         ? this.plugins.automaticTools(
             metadata,
@@ -835,6 +867,16 @@ export class TaiyiAgent {
             allowedTools,
             this.options.permissionPolicy,
           );
+    // `run_code` is registered permanently so a session can switch code mode on; it only
+    // reaches the model while code mode is on for this request.
+    const codeMode =
+      request.requestType === "agent" &&
+      resolveCodeModeEnabled(this.options.codeModeEnabled ?? false, session.codeModeOverride);
+    supply = codeMode
+      ? supply.some((item) => toolNameOf(item) === RUN_CODE_TOOL_NAME)
+        ? supply
+        : [...supply, runCodeToolDefinition()]
+      : supply.filter((item) => toolNameOf(item) !== RUN_CODE_TOOL_NAME);
     context.availableTools = structuredClone(supply);
     request.availableTools = supply;
     const groups = Object.entries(this.clientToolGroups).filter(([, group]) => group.length > 0);
@@ -859,6 +901,9 @@ export class TaiyiAgent {
       if (Object.keys(servers).length > 0) {
         request.clientMcpServers = servers;
       }
+    }
+    if (codeMode) {
+      await this.applyCodeMode(session, request, flowId);
     }
     context.clientMcpServers = structuredClone(request.clientMcpServers);
     if (this.skillSupplier && request.clientSkillPackages === undefined) {
@@ -903,6 +948,58 @@ export class TaiyiAgent {
     context.lastRequest = structuredClone(request);
   }
 
+  /**
+   * Internal: code mode keeps only the direct tools in `client_mcp_servers`, lists every
+   * script-callable tool in `available_tools` and adds the script catalog to the instructions.
+   * A failed server tool discovery leaves the catalog without server tools.
+   */
+  private async applyCodeMode(
+    session: AgentSession,
+    request: ChatRequest,
+    flowId: string,
+  ): Promise<void> {
+    const servers: Record<string, unknown> = isRecordObject(request.clientMcpServers)
+      ? { ...request.clientMcpServers }
+      : {};
+    const local = codeModeToolDefinitions(servers["local"]);
+    const localNames = this.plugins.toolNames;
+    const fullServers: Record<string, unknown> = {
+      ...servers,
+      local: local.some((definition) => definition["name"] === RUN_CODE_TOOL_NAME)
+        ? local
+        : [...local, runCodeToolDefinition()],
+    };
+    const scriptNames = new Set(codeModeAvailableTools(fullServers));
+    const others = (request.availableTools ?? []).filter((item) => {
+      const name = toolNameOf(item);
+      return (
+        name === undefined || (!scriptNames.has(name) && toolNameOf(item, localNames) === undefined)
+      );
+    });
+    request.availableTools = [...scriptNames, ...others];
+    request.clientMcpServers = filterCodeModeDirectTools(fullServers);
+    let serverTools: CodeModeServerTool[] = [];
+    try {
+      serverTools = await this.codeMode.list({
+        flowId,
+        sessionId: session.sessionId,
+        clientType: this.options.clientType,
+        clientTools: [...scriptNames],
+        knowledgeScopes: stringList(request.knowledgeScopes),
+        knowledgeDocs: stringList(request.knowledgeDocs),
+      });
+    } catch (error) {
+      if (signalAborted(error)) {
+        throw error;
+      }
+      this.logger.warn(`Unable to discover code mode server tools: ${redact(String(error))}`);
+    }
+    request.clientInstructions = appendCodeModeInstructions(
+      request.clientInstructions,
+      buildCodeModeInstructions(serverTools, fullServers, request.parentId !== undefined),
+    );
+  }
+
   /** Internal: executes one tool event and reports its result over REST. */
   async dispatchToolEvent(
     session: AgentSession,
@@ -927,33 +1024,43 @@ export class TaiyiAgent {
       }
       call.runId ||= context.runId;
       const lastRequest = context.lastRequest;
-      const result = await this.tools.dispatch(
-        {
-          sessionId: session.sessionId,
-          runId: call.runId,
-          taskId: call.id,
-          requestMode: context.requestType,
-          flowId,
-          messageId: call.messageId,
-          chatRequest: lastRequest,
-          allowedTools: requestToolNames(lastRequest),
-          workspace: this.workspaceFor(flowId, session.sessionId),
-          cancellationRequested: () => session.toolCancellationRequested,
-          signal,
-          capabilities: {
-            requestedSkillNames: [...context.requestedSkillNames],
-            skillDiagnostics: [...context.skillDiagnostics],
-            reasoning: lastRequest?.reasoning,
-            model: lastRequest?.model,
-          },
+      const dispatchOptions = {
+        toolHooks: [...this.toolHooks, ...session.toolHooks],
+        permissionHooks: [...this.permissionHooks, ...session.permissionHooks],
+        signal,
+      };
+      const baseContext: ToolExecutionContext = {
+        sessionId: session.sessionId,
+        runId: call.runId,
+        taskId: call.id,
+        requestMode: context.requestType,
+        flowId,
+        messageId: call.messageId,
+        chatRequest: lastRequest,
+        allowedTools: requestToolNames(lastRequest),
+        workspace: this.workspaceFor(flowId, session.sessionId),
+        cancellationRequested: () => session.toolCancellationRequested,
+        signal,
+        capabilities: {
+          requestedSkillNames: [...context.requestedSkillNames],
+          skillDiagnostics: [...context.skillDiagnostics],
+          reasoning: lastRequest?.reasoning,
+          model: lastRequest?.model,
         },
-        call,
-        {
-          toolHooks: [...this.toolHooks, ...session.toolHooks],
-          permissionHooks: [...this.permissionHooks, ...session.permissionHooks],
-          signal,
-        },
-      );
+      };
+      // The confirmation granted to a `run_code` script covers the tool calls it makes.
+      const dispatchContext: ToolExecutionContext =
+        call.name === RUN_CODE_TOOL_NAME
+          ? {
+              ...baseContext,
+              dispatchScriptCall: (scriptCall) =>
+                this.tools.dispatch(baseContext, scriptCall, {
+                  ...dispatchOptions,
+                  preApproved: true,
+                }),
+            }
+          : baseContext;
+      const result = await this.tools.dispatch(dispatchContext, call, dispatchOptions);
       // The server marks unfinished calls cancelled at its pause/cancel checkpoint.
       if (
         context.recoveryGeneration !== generation ||
@@ -1062,6 +1169,10 @@ function toolNameOf(item: unknown, localNames?: ReadonlySet<string>): string | u
     return undefined;
   }
   return localNames && !localNames.has(name) ? undefined : name;
+}
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function requestToolNames(request: ChatRequest | undefined): ReadonlySet<string> | undefined {

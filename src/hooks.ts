@@ -91,6 +91,7 @@ export const MUTATING_TOOLS: ReadonlySet<string> = new Set([
   "write_file",
   "run_subtask",
   "request_user_action",
+  "run_code",
 ]);
 
 /** Read-only whitelist for the READONLY policy; desktop-only tool names are intentionally excluded. */

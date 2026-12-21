@@ -16,12 +16,14 @@ export class ToolDefinition {
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
   readonly requiredFeature: string | undefined;
+  private readonly extras: Readonly<Record<string, unknown>>;
 
   constructor(
     name: string,
     description: string,
     inputSchema: Readonly<Record<string, unknown>>,
     requiredFeature?: string,
+    extras: Readonly<Record<string, unknown>> = {},
   ) {
     if (!name.trim() || !description.trim()) {
       throw new RangeError("Tool name and description are required");
@@ -33,6 +35,7 @@ export class ToolDefinition {
     this.description = description;
     this.inputSchema = structuredClone(inputSchema);
     this.requiredFeature = requiredFeature;
+    this.extras = { ...extras };
   }
 
   toJSON(): Record<string, unknown> {
@@ -40,6 +43,7 @@ export class ToolDefinition {
       name: this.name,
       description: this.description,
       input_schema: structuredClone(this.inputSchema),
+      ...this.extras,
     };
   }
 }
@@ -48,7 +52,12 @@ export function toolDefinition(
   name: string,
   description: string,
   properties: Readonly<Record<string, unknown>>,
-  init: { readonly required?: readonly string[]; readonly feature?: string } = {},
+  init: {
+    readonly required?: readonly string[];
+    readonly feature?: string;
+    /** Additional wire fields of the definition, such as `waiting_for_response`. */
+    readonly extras?: Readonly<Record<string, unknown>>;
+  } = {},
 ): ToolDefinition {
   const schema: Record<string, unknown> = {
     type: "object",
@@ -58,7 +67,7 @@ export function toolDefinition(
   if (init.required?.length) {
     schema["required"] = [...init.required];
   }
-  return new ToolDefinition(name, description, schema, init.feature);
+  return new ToolDefinition(name, description, schema, init.feature, init.extras);
 }
 
 /** Identity and limits of one tool invocation; passed to every handler. */
@@ -77,6 +86,11 @@ export interface ToolExecutionContext {
   /** Aborts when the run is cancelled or interrupted; long operations should stop and release. */
   readonly signal?: AbortSignal;
   readonly capabilities?: Readonly<Record<string, unknown>>;
+  /**
+   * Internal: present on a `run_code` call; runs one script tool call through the same
+   * dispatch chain with the confirmation already granted to the script.
+   */
+  readonly dispatchScriptCall?: (call: ToolCall) => Promise<ToolResult>;
 }
 
 /** Returns a `ToolResult`, or any value which is reported as a successful result. */

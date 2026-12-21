@@ -46,6 +46,7 @@ export const ToolCall = {
     }
     const context = isRecord(data["context"]) ? data["context"] : {};
     const defaultName = event.event === EventType.BUILT_IN ? "shell_exec" : "unknown";
+    const timeoutSeconds = data["timeout_seconds"];
     return toolCallModel.fromWire({
       id: String(functionOrCommand["id"] ?? ""),
       name: String(functionOrCommand["name"] || defaultName),
@@ -55,6 +56,8 @@ export const ToolCall = {
       session_id: String(context["session_id"] || defaults.defaultSessionId),
       run_id: readText(context["run_id"]),
       message_id: readText(context["message_id"]),
+      // Kept as an extra field: the server-side budget a long tool must stay within.
+      timeout_seconds: typeof timeoutSeconds === "number" ? timeoutSeconds : undefined,
     });
   },
 };

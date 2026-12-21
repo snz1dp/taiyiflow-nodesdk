@@ -17,6 +17,7 @@ import {
 } from "./errors.js";
 import type { PermissionHook, SessionHook, StreamHook, ToolExecutionHook } from "./hooks.js";
 import type { Logger } from "./logger.js";
+import type { CodeModeOverride } from "./tools/code-mode.js";
 import {
   ChatRequest,
   copyRequestOptions,
@@ -368,6 +369,8 @@ export interface SessionHooks {
   readonly sessionHooks?: readonly SessionHook[];
   readonly toolHooks?: readonly ToolExecutionHook[];
   readonly permissionHooks?: readonly PermissionHook[];
+  /** Initial value of the session's `codeModeOverride`; the agent default when omitted. */
+  readonly codeModeOverride?: CodeModeOverride;
 }
 
 export interface ChatOptions {
@@ -408,6 +411,7 @@ export class AgentSession {
   private activeResumeEntry: OutboxEntry | undefined;
   private activeResumePersisted = false;
   private resumeLease: { readonly key: string; readonly owner: string } | undefined;
+  private codeModeOverrideValue: CodeModeOverride;
 
   constructor(agent: TaiyiAgent, sessionId: string, hooks: SessionHooks = {}) {
     this.agent = agent;
@@ -416,7 +420,23 @@ export class AgentSession {
     this.sessionHooks = hooks.sessionHooks ?? [];
     this.toolHooks = hooks.toolHooks ?? [];
     this.permissionHooks = hooks.permissionHooks ?? [];
+    this.codeModeOverrideValue = hooks.codeModeOverride;
     this.events = new SessionEventQueue(agent.eventQueueSize, agent.logger);
+  }
+
+  /**
+   * Overrides the agent-level `codeModeEnabled` for the agent requests of this session:
+   * `"on"`/`"off"` force the mode, `undefined` follows the agent default.
+   */
+  get codeModeOverride(): CodeModeOverride {
+    return this.codeModeOverrideValue;
+  }
+
+  set codeModeOverride(value: CodeModeOverride) {
+    if (value !== undefined && value !== "on" && value !== "off") {
+      throw new RangeError('codeModeOverride must be "on", "off" or undefined');
+    }
+    this.codeModeOverrideValue = value;
   }
 
   get sessionId(): string {
