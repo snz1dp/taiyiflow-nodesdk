@@ -251,6 +251,18 @@ const SCRIPT_DESTRUCTIVE_APIS: readonly string[] = [
   "remove-itemproperty",
   "clear-item",
 ];
+// 解释器自身就在 bin/ 等系统目录里，整条命令匹配会把任意 unlink 误判成删除系统路径；只认破坏性调用同一行的实参窗口内的路径
+// 实参窗口以 "(" 或空白起头：PowerShell cmdlet 形如 Remove-Item ~/Documents/x，不带括号
+const SCRIPT_DESTRUCTIVE_CALL = new RegExp(
+  `(?:${SCRIPT_DESTRUCTIVE_APIS.map((api) => api.replace(/\($/, "").replaceAll(".", "\\.")).join("|")})(?:\\s*\\(\\s*|\\s+)[^)\\n]{0,200}`,
+  "g",
+);
+// 系统目录片段带尾斜杠：既匹配不到 rm_rf("/etc") 这种无尾斜杠写法，又会误中 /tmp/lib/x 这类子串；
+// 实参窗口里按完整路径段匹配，目录名后须接斜杠、引号、空白或结尾
+const SCRIPT_SYSTEM_DIR = new RegExp(
+  `(?:^|["'\`\\s(])(${[...SYSTEM_DIRECTORIES, ...HOME_DIRECTORY_FRAGMENTS].filter((dir) => dir.startsWith("/")).map((dir) => dir.replace(/\/$/, "")).join("|")})(?=[/"'\`\\s)]|$)`,
+);
+const SCRIPT_HOME_FRAGMENTS = HOME_DIRECTORY_FRAGMENTS.filter((fragment) => !fragment.startsWith("/"));
 
 // Python matches these with re.ASCII, so \s is spelled out as its ASCII set.
 const ASCII_SPACE = "[ \\t\\n\\r\\f\\v]";
@@ -881,13 +893,16 @@ function dangerousMessageForNested(analysis: AnalysisResult, preview: string): s
 
 function scriptDestructiveMessage(analysis: AnalysisResult, preview: string): string | undefined {
   if (!intersects(candidateBases(analysis), SCRIPT_EXECUTABLES)) return undefined;
-  if (!containsAny(preview, SCRIPT_DESTRUCTIVE_APIS)) return undefined;
-  let fragment = matchingFragment(preview, SENSITIVE_PATH_FRAGMENTS);
-  if (fragment === undefined) fragment = matchingFragment(preview, SYSTEM_DIRECTORIES);
-  if (fragment === undefined) fragment = matchingFragment(preview, HOME_DIRECTORY_FRAGMENTS);
-  if (fragment === undefined && MAC_HOME_ROOT.test(preview)) fragment = "/users/";
-  if (fragment !== undefined) {
-    return `检测到脚本语言对敏感路径执行破坏性操作（${fragment}），已拦截。`;
+  for (const match of preview.matchAll(SCRIPT_DESTRUCTIVE_CALL)) {
+    const fragment =
+      matchingFragment(match[0], SENSITIVE_PATH_FRAGMENTS) ??
+      match[0].match(SCRIPT_SYSTEM_DIR)?.[1] ??
+      matchingFragment(match[0], SCRIPT_HOME_FRAGMENTS) ??
+      (MAC_HOME_ROOT.test(match[0]) ? "/users/" : undefined) ??
+      (WINDOWS_SYSTEM_PATH.test(match[0]) ? "Windows 系统目录" : undefined);
+    if (fragment !== undefined) {
+      return `检测到脚本语言对敏感路径执行破坏性操作（${fragment}），已拦截。`;
+    }
   }
   if (preview.includes("shutil.rmtree")) {
     return "检测到脚本语言递归删除目录，已拦截。";
