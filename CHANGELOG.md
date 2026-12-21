@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增（代码模式，2026-12-21）
+
+- 2026-12-21：新增代码模式（代码编排）：`TaiyiAgent` 的 `codeModeEnabled` 选项开启后，模型通过 `run_code` 提交一段 JavaScript 脚本编排多次工具调用，脚本在本进程内执行。默认关闭；`agent.createSession({ codeModeOverride })` 与 `AgentSession.codeModeOverride` 可按会话覆盖。
+- 2026-12-21：开启后首帧的 `clientMcpServers.local` 只保留 `run_code` 与对话控制工具，`availableTools` 列出脚本可调的 `c_local_<工具名>`、`c_<组名>_<工具名>`，并追加 `code_mode` 指令层；服务端工具经 `GET /api/v1/agents/client/tool/list` 发现，脚本里的 `p_`/`s_` 调用经 `POST /api/v1/agents/client/tool/call` 执行，本机子调用在结果之前一次性上报到 `POST /api/v1/agents/client/tool/sub-calls`。
+- 2026-12-21：脚本内的工具调用按预批准派发：权限 Hook 的 `ASK` 视为 `ALLOW`、`DENY` 照常拒绝，问答、计划模式对变更类工具的拦截同样生效；`run_code` 自身按变更类工具审批。单次脚本最多 200 次调用、同时 3 个、默认 600 秒。Python 与 Java SDK 同日做相同修改。详见[代码模式](docs/code-mode.md)。
+
 ### 变更
 
 - 2026-12-18：数字员工挂了文件交付能力时，不再把「需要交给用户的文件，请调用 `deliver_file` 工具发送给用户。」拼在任务正文末尾，而是通过 `client_instructions` 随每个请求发送，由服务端注入系统提示词（**行为变更**）。任务正文与用户消息里不再出现这句话；Worker 的所有会话都带上这句提示，不再限于派发任务。智能体新增 `extraClientInstructions` 属性用于追加这段文字。Java SDK 同日做相同修改。

@@ -40,6 +40,8 @@
   - [`src/security/gate.ts`](#srcsecuritygatets)
   - [`src/tools/approval.ts`](#srctoolsapprovalts)
   - [`src/tools/dispatch.ts`](#srctoolsdispatchts)
+  - [`src/tools/code-mode.ts`](#srctoolscode-modets)
+  - [`src/plugins/code-mode.ts`](#srcpluginscode-modets)
   - [`src/tools/reporter.ts`](#srctoolsreporterts)
   - [`src/transport/rest.ts`](#srctransportrestts)
   - [`src/transport/sse.ts`](#srctransportssets)
@@ -531,6 +533,7 @@ AGENT_DEFAULTS: { readonly timeoutMs: 30000; readonly connectTimeoutMs: 10000; r
 - `enableMediaTools?: boolean` — Registers the document, image, audio and video understanding tools; defaults to `enableBuiltinTools`.
 - `userInteractionHandler?: UserInteractionHandler` — Enables `ask_user` and `stdinPrompt` by answering structured questions to the user.
 - `enableRequestUserAction?: boolean` — Registers `request_user_action`, which suspends the run until the user acts; off by default.
+- `codeModeEnabled?: boolean` — Enables code mode for agent requests: the model then orchestrates the tools through `run_code` scripts instead of calling them directly. Defaults to `false`; a session overrides it with `codeModeOverride`.
 - `browser?: BrowserSettingsInput` — Registers the `taiyiflow-in-chrome__` Chromium tools; absent or `disabled` registers none. The tools need the optional peer dependency `playwright-core` when first used.
 - `skillSupplier?: SkillSupplier` — Supplies client skill packages for every new-start request when given with `skillManager`.
 - `defaultSkillNames?: readonly string[]` — Skill names whose full body is supplied even when the request does not name them.
@@ -695,6 +698,8 @@ function buildEnvironmentHint(workingDir: string | undefined, toolsInline: strin
 - `toolHooks: readonly ToolExecutionHook[]` — Internal: session-level hooks, applied after the agent-level ones.
 - `permissionHooks: readonly PermissionHook[]`
 - `constructor(agent: TaiyiAgent, sessionId: string, hooks?: SessionHooks)`
+- `get codeModeOverride(): CodeModeOverride` — Overrides the agent-level `codeModeEnabled` for the agent requests of this session: `"on"`/`"off"` force the mode, `undefined` follows the agent default.
+- `set codeModeOverride(value: CodeModeOverride)`
 - `get sessionId(): string`
 - `get state(): SessionStateValue`
 - `get runContext(): RunContext`
@@ -814,6 +819,7 @@ One owner per checkpoint key, owner-matched release, and takeover of expired lea
 - `sessionHooks?: readonly SessionHook[]`
 - `toolHooks?: readonly ToolExecutionHook[]`
 - `permissionHooks?: readonly PermissionHook[]`
+- `codeModeOverride?: CodeModeOverride` — Initial value of the session's `codeModeOverride`; the agent default when omitted.
 
 #### `EXECUTING_STATES`
 
@@ -1394,7 +1400,7 @@ Suspended tool call view; secrets are already stripped by the platform.
 - `description: string`
 - `inputSchema: Readonly<Record<string, unknown>>`
 - `requiredFeature: string | undefined`
-- `constructor(name: string, description: string, inputSchema: Readonly<Record<string, unknown>>, requiredFeature?: string)`
+- `constructor(name: string, description: string, inputSchema: Readonly<Record<string, unknown>>, requiredFeature?: string, extras?: Readonly<Record<string, unkno…`
 - `toJSON(): Record<string, unknown>`
 
 #### `toolDefinition`
@@ -1404,7 +1410,7 @@ Suspended tool call view; secrets are already stripped by the platform.
 无说明。
 
 ```ts
-function toolDefinition(name: string, description: string, properties: Readonly<Record<string, unknown>>, init?: { readonly required?: readonly string[]; readonly feature?: string; }): ToolDefinition;
+function toolDefinition(name: string, description: string, properties: Readonly<Record<string, unknown>>, init?: { readonly required?: readonly string[]; readonly feature?: string; /** Additional wire fields of the definition, such as `waiting_for_response`. */ readonly extras?: Readonly<Record<string, unknown>>; }): ToolDefinition;
 ```
 
 #### `CloseablePlugin`
@@ -1449,6 +1455,7 @@ Identity and limits of one tool invocation; passed to every handler.
 - `cancellationRequested?: () => boolean`
 - `signal?: AbortSignal` — Aborts when the run is cancelled or interrupted; long operations should stop and release.
 - `capabilities?: Readonly<Record<string, unknown>>`
+- `dispatchScriptCall?: (call: ToolCall) => Promise<ToolResult>` — Internal: present on a `run_code` call; runs one script tool call through the same dispatch chain with the confirmation already granted to the script.
 
 #### `ToolHandler`
 
@@ -2035,6 +2042,7 @@ The platform dispatches client tools by bare local name; the snapshot may carry 
 - `toolHooks?: readonly ToolExecutionHook[]`
 - `permissionHooks?: readonly PermissionHook[]`
 - `signal?: AbortSignal`
+- `preApproved?: boolean` — The confirmation was already granted to an enclosing call (a `run_code` script), so an `ask` decision resolves to `allow`; `deny` decisions still apply.
 
 #### `DispatcherInit`
 
@@ -2047,6 +2055,136 @@ The platform dispatches client tools by bare local name; the snapshot may carry 
 - `permissionTimeoutMs?: number`
 - `approvalBroker?: ApprovalBroker`
 - `telemetry?: Telemetry`
+
+### `src/tools/code-mode.ts`
+
+#### `CodeModeError`
+
+类。`class CodeModeError extends Error`
+
+无说明。
+
+- `constructor(message: string)`
+
+#### `CodeModeToolClient`
+
+类。`class CodeModeToolClient`
+
+The three server routes code mode uses: tool discovery, server tool calls and sub-call reports.
+
+- `constructor(rest: RestClient)`
+- `list(request: CodeModeToolListRequest): Promise<CodeModeServerTool[]>`
+- `call(request: CodeModeToolCallRequest, signal?: AbortSignal): Promise<unknown>`
+- `reportSubCalls(report: CodeModeSubCallReport, signal?: AbortSignal): Promise<void>`
+
+#### `resolveCodeModeEnabled`
+
+函数。
+
+Resolves a session override (`"on"`/`"off"`) against the agent-level default.
+
+`function resolveCodeModeEnabled(defaultEnabled: boolean, override: CodeModeOverride): boolean;`
+
+#### `RUN_CODE_TOOL_NAME`
+
+值。
+
+无说明。
+
+`RUN_CODE_TOOL_NAME = "run_code"`
+
+#### `CodeModeOverride`
+
+类型。
+
+无说明。
+
+`type CodeModeOverride = "on" | "off" | undefined;`
+
+#### `CodeModeServerTool`
+
+接口。`interface CodeModeServerTool`
+
+无说明。
+
+- `name: string`
+- `description?: string`
+- `parameters?: unknown`
+
+#### `CodeModeSubCall`
+
+接口。`interface CodeModeSubCall`
+
+无说明。
+
+- `subCallId: string`
+- `name: string`
+- `arguments: Readonly<Record<string, unknown>>`
+- `status: "success" | "error"`
+- `error?: string`
+- `durationMs: number`
+
+#### `CodeModeSubCallReport`
+
+接口。`interface CodeModeSubCallReport`
+
+无说明。
+
+- `flowId: string`
+- `sessionId: string`
+- `runId: string`
+- `callId: string`
+- `subCalls: readonly CodeModeSubCall[]`
+
+#### `CodeModeToolCallRequest`
+
+接口。`interface CodeModeToolCallRequest`
+
+无说明。
+
+- `flowId: string`
+- `sessionId: string`
+- `runId: string`
+- `callId: string`
+- `subCallId: string`
+- `name: string`
+- `arguments: Readonly<Record<string, unknown>>`
+
+#### `CodeModeToolListRequest`
+
+接口。`interface CodeModeToolListRequest`
+
+无说明。
+
+- `flowId: string`
+- `sessionId: string`
+- `clientType: string`
+- `clientTools: readonly string[]`
+- `knowledgeScopes: readonly string[]`
+- `knowledgeDocs: readonly string[]`
+
+### `src/plugins/code-mode.ts`
+
+#### `CodeModePlugin`
+
+类。`class CodeModePlugin`
+
+Supplies `run_code`: a script orchestrates client and server tools through `call(name, args)`. The confirmation granted to the script covers its own tool calls; a script cannot call the dialogue control tools. Sub-calls are reported to the platform before the result returns.
+
+- `execute: ToolHandler`
+- `constructor(init: CodeModePluginInit)`
+- `static register(manager: PluginManager, init: CodeModePluginInit): CodeModePlugin`
+- `runCode(context: ToolExecutionContext, call: ToolCall): Promise<ToolResult>`
+
+#### `CodeModePluginInit`
+
+接口。`interface CodeModePluginInit`
+
+无说明。
+
+- `client: CodeModeToolClient`
+- `clientToolGroups: () => Readonly<Record<string, readonly unknown[]>>` — Other client tool groups bound per server name alongside the local group.
+- `logger?: Logger`
 
 ### `src/tools/reporter.ts`
 

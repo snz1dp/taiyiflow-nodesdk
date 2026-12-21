@@ -177,6 +177,12 @@ if (session.state === "paused") {
 - 工具结果先保存再回报。回报失败的结果保存在 Outbox 中，之后原样补传，工具不会重新执行。未配置 `stateDirectory` 时 Outbox 只在内存中。
 - 进程重启后调用 `await agent.flushResumeReports()`，补传之前未送达的结果。
 
+## 代码模式（代码编排）
+
+- `new TaiyiAgent({ codeModeEnabled: true })`（默认关闭）让模型通过 `run_code` 提交一段 JavaScript 脚本，在本进程内执行，脚本里用 `call(name, args)` 并行调用本机工具与服务端工具，只把必要结果交回模型。`agent.createSession({ codeModeOverride: 'on' | 'off' })` 或 `session.codeModeOverride` 可按会话覆盖智能体默认值。
+- 脚本内的工具调用按预批准派发：权限 Hook 的 `ASK` 视为 `ALLOW`、`DENY` 照常拒绝；`run_code` 自身按变更类工具审批。对话控制工具不能在脚本里调用。
+- 单次脚本最多 200 次调用、同时 3 个、默认 600 秒，返回值上限 64 KB；本机子调用在结果之前一次性上报到 `POST /api/v1/agents/client/tool/sub-calls`。详见[代码模式](docs/code-mode.md)。
+
 ## 已实现（Phase 6）：REST 能力、SKILL、媒体与 MCP
 
 ```ts
