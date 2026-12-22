@@ -762,6 +762,11 @@ function tokenize(state: State, raw: string): string[][] {
         if (after < length && raw.charAt(after) === "&") {
           operator += "&";
           consumed += 1;
+        } else if (c === ">" && after < length && raw.charAt(after) === "|") {
+          // bash >| forces overwrite under noclobber; keep it in the operator
+          // token so the target stays a redirect target instead of a new command.
+          operator += "|";
+          consumed += 1;
         }
       }
       const prefix = current.join("");

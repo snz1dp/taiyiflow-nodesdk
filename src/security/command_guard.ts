@@ -286,7 +286,7 @@ const WINDOWS_USER_PATH = new RegExp(
 const RM_WORD = new RegExp(`\\brm${ASCII_SPACE}`);
 const LEADING_REDIRECT = new RegExp(`^${ASCII_SPACE}*>`);
 const CURL_SHORT_OUTPUT = /^-[a-z]*o(.*)/i;
-const REDIRECT_TOKEN = /^(?:\d+)?>>?&?$/;
+const REDIRECT_TOKEN = /^(?:\d+|&)?>>?(?:&|\|)?$/;
 const RECURSIVE_FLAG = /^-[a-z]*r.*/;
 const FORCE_FLAG = /^-[a-z]*f.*/;
 const SYMLINK_FLAG = /^-[a-z]*s.*/;
@@ -582,6 +582,24 @@ function sensitiveFileMessage(analysis: AnalysisResult, preview: string): string
   }
   if (intersects(bases, new Set(["base64", "xxd", "hexdump", "od"])) && preview.includes("|")) {
     return `检测到通过编码绕过访问敏感文件（${fragment}），当前为自动模式，拒绝执行。`;
+  }
+  // 重定向写入与可执行名无关（echo/printf 等任意命令均可写文件），按操作符 token 检测
+  for (const candidate of analysis.candidates) {
+    const args = lowerArgs(candidate);
+    for (const [index, arg] of args.entries()) {
+      if (!fullMatch(REDIRECT_TOKEN, arg)) {
+        continue;
+      }
+      const target = index + 1 < args.length ? (args[index + 1] ?? "") : "";
+      // >&N / 2>&1 / >&- 是 fd 复制或关闭而非文件写入；>& file 在 bash 中仍写文件
+      if (isDiscardTarget(target) || /^\d+$/.test(target)) {
+        continue;
+      }
+      const redirectFragment = matchingSensitivePathFragment(target);
+      if (redirectFragment !== undefined) {
+        return `检测到重定向写入敏感文件（${redirectFragment}），当前为自动模式，拒绝执行。`;
+      }
+    }
   }
   return undefined;
 }
