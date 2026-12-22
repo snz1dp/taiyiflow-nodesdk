@@ -7,7 +7,7 @@ import {
   type PermissionResult,
 } from "../hooks.js";
 import type { ToolCall } from "../models/tool.js";
-import { guard, guardLoaderEnv } from "./command_guard.js";
+import { guard, guardLoaderEnv, guardSensitivePaths } from "./command_guard.js";
 import {
   BrowserPermissionMode,
   PermissionRuleAction,
@@ -89,6 +89,11 @@ export class PermissionGate implements PermissionHook {
           ? { decision: PermissionDecision.DENY, reason: message }
           : { decision: PermissionDecision.ALLOW };
       }
+      // 凭据类敏感路径在确认前硬拒绝：用户确认也不能放行（对齐 Electron security.js）
+      const sensitive = guardSensitivePaths(command, analysis, analysisInput);
+      if (sensitive !== undefined) {
+        return { decision: PermissionDecision.DENY, reason: sensitive };
+      }
       return {
         decision: PermissionDecision.ASK,
         reason: `命令无法完全解析 (${analysis.reasons.join(", ")})，需确认未覆盖的命令规则`,
@@ -114,6 +119,11 @@ export class PermissionGate implements PermissionHook {
       return message
         ? { decision: PermissionDecision.DENY, reason: message }
         : { decision: PermissionDecision.ALLOW };
+    }
+    // CONFIRM 档：凭据类敏感路径在确认前硬拒绝（显式 allow 规则已在上方豁免）
+    const sensitive = guardSensitivePaths(command, analysis, analysisInput);
+    if (sensitive !== undefined) {
+      return { decision: PermissionDecision.DENY, reason: sensitive };
     }
     return mutating ? { decision: PermissionDecision.ASK } : { decision: PermissionDecision.ALLOW };
   }

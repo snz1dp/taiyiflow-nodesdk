@@ -406,6 +406,28 @@ export function guardLoaderEnv(env: unknown): string | undefined {
   );
 }
 
+/**
+ * Deny message when the command touches credential-class sensitive paths. Unlike
+ * {@link guard} (AUTO-only), this check also runs before the CONFIRM-mode confirmation
+ * prompt: credential paths must be rejected even if the user would confirm, mirroring
+ * taiyiflow-electron security.js. Explicit allow rules remain an administrator escape
+ * hatch and are evaluated before this check by the gate.
+ */
+export function guardSensitivePaths(
+  command: string | null | undefined,
+  analysis?: AnalysisResult | null,
+  input?: AnalyzeInput,
+): string | undefined {
+  const result = analysis ?? analyze(input ?? { rawCommand: command ?? undefined });
+  const preview = (command ?? "").trim().toLowerCase();
+  const message = sensitiveFileMessage(result, preview);
+  if (message === undefined) return undefined;
+  return message.replace(
+    "当前为自动模式，拒绝执行。",
+    "凭据类敏感路径受保护，用户确认也无法放行，拒绝执行。",
+  );
+}
+
 export function guard(
   command: string | null | undefined,
   analysis?: AnalysisResult | null,

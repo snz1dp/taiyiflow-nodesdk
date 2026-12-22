@@ -608,3 +608,57 @@ describe("PermissionGate through the dispatcher", () => {
     );
   });
 });
+
+// --- credential-path hard deny before confirmation (CONFIRM mode, aligned with Electron) ---
+
+describe("PermissionGate credential-path hard deny under CONFIRM", () => {
+  it("(test_permission_gate: test_confirm_denies_sensitive_read_before_confirmation) sensitive read", () => {
+    const underTest = gate(PermissionPolicy.CONFIRM, []);
+    const result = underTest.decide(call("shell", "cat ~/.ssh/id_rsa"));
+    expect(result.decision).toBe(PermissionDecision.DENY);
+    expect(result.reason).toContain("用户确认也无法放行");
+  });
+
+  it("(test_permission_gate: test_confirm_denies_sensitive_write_before_confirmation) sensitive write", () => {
+    // 守卫按可执行名识别敏感访问（tee/cp 在清单内，echo 重定向不在），与 AUTO 档口径一致
+    const underTest = gate(PermissionPolicy.CONFIRM, []);
+    expect(decisionOf(underTest, call("shell", "tee ~/.zshrc < payload"))).toBe(
+      PermissionDecision.DENY,
+    );
+  });
+
+  it("(test_permission_gate: test_confirm_denies_sensitive_read_even_for_non_mutating_command) non-mutating ls", () => {
+    // ls 非变更命令在 CONFIRM 下原本直接 ALLOW，凭据路径同样必须硬拒绝
+    const underTest = gate(PermissionPolicy.CONFIRM, []);
+    expect(decisionOf(underTest, call("shell", "ls ~/.ssh/"))).toBe(PermissionDecision.DENY);
+  });
+
+  it("(test_permission_gate: test_confirm_denies_sensitive_path_in_wrapped_command) wrapped bash -c", () => {
+    // 包装命令（bash -c）展开后仍命中敏感路径，CONFIRM 下同样硬拒绝
+    const underTest = gate(PermissionPolicy.CONFIRM, []);
+    expect(decisionOf(underTest, call("shell", "bash -c 'cat ~/.ssh/id_rsa'"))).toBe(
+      PermissionDecision.DENY,
+    );
+  });
+
+  it("(test_permission_gate: test_confirm_allow_rule_remains_admin_escape_hatch_for_sensitive_paths) allow rule escape hatch", () => {
+    // 显式 allow 规则是管理员豁免通道，保持可绕过（与既有 allow 语义一致）
+    const underTest = gate(PermissionPolicy.CONFIRM, [rule("allow", "shell")]);
+    expect(decisionOf(underTest, call("shell", "cat ~/.ssh/id_rsa"))).toBe(
+      PermissionDecision.ALLOW,
+    );
+  });
+
+  it("(test_permission_gate: test_confirm_benign_commands_keep_asking) benign commands unchanged", () => {
+    const underTest = gate(PermissionPolicy.CONFIRM, []);
+    expect(decisionOf(underTest, call("shell", "cat README.md"))).toBe(PermissionDecision.ASK);
+    expect(decisionOf(underTest, call("shell", "ls -la"))).toBe(PermissionDecision.ASK);
+  });
+
+  it("(test_permission_gate: test_auto_sensitive_deny_message_unchanged) AUTO message unchanged", () => {
+    // AUTO 档守卫文案与行为保持不变
+    const result = gate(PermissionPolicy.AUTO, []).decide(call("shell", "cat ~/.ssh/id_rsa"));
+    expect(result.decision).toBe(PermissionDecision.DENY);
+    expect(result.reason).toContain("当前为自动模式");
+  });
+});
